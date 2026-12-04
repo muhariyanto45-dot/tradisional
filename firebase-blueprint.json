@@ -1,0 +1,195 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Owner-scoped player profile metadata.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "WorldMeta": {
+      "title": "WorldMeta",
+      "description": "Metadata and state summary for a saved real-world converted pixel map.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "originLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "biome": {
+          "type": "string",
+          "enum": ["temperate", "coastal", "urban", "desert", "alpine", "tropical"]
+        },
+        "scaleRatio": {
+          "type": "integer"
+        },
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["private", "public"]
+        },
+        "weather": {
+          "type": "string",
+          "enum": ["clear", "overcast", "rain", "storm", "fog", "snow"]
+        },
+        "timeOfDay": {
+          "type": "number"
+        },
+        "chunkCount": {
+          "type": "integer"
+        },
+        "buildingCount": {
+          "type": "integer"
+        },
+        "lat": {
+          "type": "number"
+        },
+        "lng": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ownerName",
+        "name",
+        "originLabel",
+        "biome",
+        "scaleRatio",
+        "width",
+        "height",
+        "visibility",
+        "weather",
+        "timeOfDay",
+        "chunkCount",
+        "buildingCount",
+        "lat",
+        "lng",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorldChunk": {
+      "title": "WorldChunk",
+      "description": "Native array slice of terrain, elevation, buildings, and props belonging to a saved world.",
+      "type": "object",
+      "properties": {
+        "worldId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "chunkIndex": {
+          "type": "integer"
+        },
+        "tiles": {
+          "type": "array"
+        },
+        "elevation": {
+          "type": "array"
+        },
+        "buildings": {
+          "type": "array"
+        },
+        "props": {
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "worldId",
+        "ownerId",
+        "isPublic",
+        "chunkIndex",
+        "tiles",
+        "elevation",
+        "buildings",
+        "props",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-scoped user profile metadata."
+    },
+    "/worlds/{worldId}": {
+      "schema": { "$ref": "#/entities/WorldMeta" },
+      "description": "Saved pixel world metadata and visibility controls."
+    },
+    "/worlds/{worldId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/WorldChunk" },
+      "description": "Spatial terrain and entity chunk slices belonging to a saved world."
+    }
+  }
+}

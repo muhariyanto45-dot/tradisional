@@ -1,0 +1,199 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Phase 4: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 48
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBiome(biome) {
+      return biome in ['temperate', 'coastal', 'urban', 'desert', 'alpine', 'tropical'];
+    }
+
+    function isValidWeather(weather) {
+      return weather in ['clear', 'overcast', 'rain', 'storm', 'fog', 'snow'];
+    }
+
+    function isValidVisibility(visibility) {
+      return visibility in ['private', 'public'];
+    }
+
+    function isValidWorldMeta(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'ownerName', 'name', 'originLabel', 'biome',
+          'scaleRatio', 'width', 'height', 'visibility', 'weather',
+          'timeOfDay', 'chunkCount', 'buildingCount', 'lat', 'lng',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'ownerName', 'name', 'originLabel', 'biome',
+          'scaleRatio', 'width', 'height', 'visibility', 'weather',
+          'timeOfDay', 'chunkCount', 'buildingCount', 'lat', 'lng',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 48
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.originLabel is string && data.originLabel.size() >= 1 && data.originLabel.size() <= 120
+        && isValidBiome(data.biome)
+        && data.scaleRatio is int && data.scaleRatio >= 2 && data.scaleRatio <= 50
+        && data.width is int && data.width >= 32 && data.width <= 256
+        && data.height is int && data.height >= 32 && data.height <= 256
+        && isValidVisibility(data.visibility)
+        && isValidWeather(data.weather)
+        && (data.timeOfDay is number) && data.timeOfDay >= 0 && data.timeOfDay <= 24
+        && data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 64
+        && data.buildingCount is int && data.buildingCount >= 0 && data.buildingCount <= 2000
+        && (data.lat is number) && data.lat >= -90 && data.lat <= 90
+        && (data.lng is number) && data.lng >= -180 && data.lng <= 180
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorldChunk(data) {
+      return data.keys().hasAll([
+          'worldId', 'ownerId', 'isPublic', 'chunkIndex',
+          'tiles', 'elevation', 'buildings', 'props', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'worldId', 'ownerId', 'isPublic', 'chunkIndex',
+          'tiles', 'elevation', 'buildings', 'props', 'updatedAt'
+        ])
+        && isValidId(data.worldId)
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.isPublic is bool
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 64
+        && data.tiles is list && data.tiles.size() <= 1024
+        && (data.tiles.size() == 0 || data.tiles[0] is int)
+        && data.elevation is list && data.elevation.size() <= 1024
+        && (data.elevation.size() == 0 || data.elevation[0] is int)
+        && data.buildings is list && data.buildings.size() <= 200
+        && (data.buildings.size() == 0 || data.buildings[0] is map)
+        && data.props is list && data.props.size() <= 600
+        && (data.props.size() == 0 || data.props[0] is map)
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /worlds/{worldId} {
+      allow get: if isSignedIn()
+        && isValidId(worldId)
+        && (existing().ownerId == request.auth.uid || existing().visibility == 'public');
+      allow list: if isSignedIn()
+        && (resource.data.ownerId == request.auth.uid || resource.data.visibility == 'public');
+      allow create: if isVerifiedUser()
+        && isValidId(worldId)
+        && isValidWorldMeta(incoming())
+        && incoming().id == worldId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(worldId)
+        && existing().ownerId == request.auth.uid
+        && isValidWorldMeta(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'visibility', 'weather', 'timeOfDay',
+          'scaleRatio', 'width', 'height', 'chunkCount',
+          'buildingCount', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser()
+        && isValidId(worldId)
+        && existing().ownerId == request.auth.uid;
+
+      match /chunks/{chunkId} {
+        allow get: if isSignedIn()
+          && isValidId(worldId)
+          && isValidId(chunkId)
+          && (
+            get(/databases/$(database)/documents/worlds/$(worldId)).data.ownerId == request.auth.uid
+            || get(/databases/$(database)/documents/worlds/$(worldId)).data.visibility == 'public'
+          );
+        allow list: if isSignedIn()
+          && (resource.data.ownerId == request.auth.uid || resource.data.isPublic == true);
+        allow create: if isVerifiedUser()
+          && isValidId(worldId)
+          && isValidId(chunkId)
+          && isValidWorldChunk(incoming())
+          && incoming().worldId == worldId
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/worlds/$(worldId))
+          && getAfter(/databases/$(database)/documents/worlds/$(worldId)).data.ownerId == request.auth.uid;
+        allow update: if isVerifiedUser()
+          && isValidId(worldId)
+          && isValidId(chunkId)
+          && existing().ownerId == request.auth.uid
+          && isValidWorldChunk(incoming())
+          && incoming().worldId == existing().worldId
+          && incoming().ownerId == existing().ownerId
+          && incoming().chunkIndex == existing().chunkIndex
+          && incoming().updatedAt == request.time
+          && get(/databases/$(database)/documents/worlds/$(worldId)).data.ownerId == request.auth.uid
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'isPublic', 'tiles', 'elevation', 'buildings', 'props', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser()
+          && isValidId(worldId)
+          && isValidId(chunkId)
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}

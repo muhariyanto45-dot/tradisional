@@ -1,0 +1,6 @@
+{
+  "name": "TerraPixel",
+  "description": "Convert real-world locations from Google Maps screenshots, links, or interactive regions into a 16-bit HD-2D pixel-art open-world RPG, RTS, crafting, and sandbox game up to 1:2 scale.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
