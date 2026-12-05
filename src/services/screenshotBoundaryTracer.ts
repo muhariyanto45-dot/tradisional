@@ -280,7 +280,7 @@ export async function extractBoundaryFromScreenshotDataUrl(
     const img = new Image();
     img.onload = () => {
       try {
-        const maxDim = 240;
+        const maxDim = 280;
         const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
         const w = Math.max(48, Math.round(img.width * scale));
         const h = Math.max(48, Math.round(img.height * scale));
@@ -336,25 +336,27 @@ export async function extractBoundaryFromScreenshotDataUrl(
           }
         }
 
-        // Check 2: Red-orange / crimson dashed border line
+        // Check 2: Red-orange, crimson, or magenta dashed Google Maps / GIS border line
         if (!interiorMask) {
-          const redMask = new Uint8Array(w * h);
-          let redCount = 0;
+          const borderMask = new Uint8Array(w * h);
+          let borderCount = 0;
           for (let i = 0; i < w * h; i++) {
             const p = i * 4;
             const r = data[p];
             const g = data[p + 1];
             const b = data[p + 2];
             const a = data[p + 3];
-            if (a > 120 && r > 155 && r - g > 38 && r - b > 52) {
-              redMask[i] = 1;
-              redCount++;
+            const isRedOrange = a > 120 && r > 148 && r - g > 34 && r - b > 44;
+            const isCrimsonPink = a > 120 && r > 155 && b > 95 && r - g > 48 && b - g > 22;
+            if (isRedOrange || isCrimsonPink) {
+              borderMask[i] = 1;
+              borderCount++;
             }
           }
 
-          if (redCount >= 24) {
-            // Morphological closing bridges white dash gaps between red-orange dashes
-            const dilated = dilateMask(redMask, w, h, 5);
+          if (borderCount >= 22) {
+            // Morphological closing bridges white dash gaps between border dashes
+            const dilated = dilateMask(borderMask, w, h, 5);
             const closedBorder = erodeMask(dilated, w, h, 3);
             const ext = floodFillExterior(closedBorder, w, h);
             const cand = new Uint8Array(w * h);
@@ -365,7 +367,7 @@ export async function extractBoundaryFromScreenshotDataUrl(
                 insideCount++;
               }
             }
-            if (insideCount > w * h * 0.08 && insideCount < w * h * 0.88) {
+            if (insideCount > w * h * 0.07 && insideCount < w * h * 0.9) {
               interiorMask = cand;
             }
           }

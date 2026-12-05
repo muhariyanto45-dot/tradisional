@@ -698,6 +698,159 @@ export class PixelSpriteAtlas {
       });
     }
 
+    if (type === 'bridge_deck') {
+      return this.cached(key, 44, 28, (ctx) => {
+        const p: Record<string, string> = {
+          O: OUTLINE,
+          W: '#9B6542',
+          w: '#BE845B',
+          d: '#6E4228',
+          S: '#A39E96',
+        };
+        const rows = [
+          '..OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO..',
+          '.OSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSO.',
+          '.OSwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwSO.',
+          '..OWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWO..',
+          '..OdWWdWWdWWdWWdWWdWWdWWdWWdWWdWWdWWdWWdWO..',
+          '..OWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWO..',
+          '.OSddddddddddddddddddddddddddddddddddddddSO.',
+          '.OSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSO.',
+          '..OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO..',
+        ];
+        stampMatrix(ctx, rows, p, 0, 9);
+      });
+    }
+
+    if (type === 'pond_basin') {
+      return this.cached(key, 42, 30, (ctx) => {
+        drawOutlinedEllipse(ctx, 21, 16, 18, 11, '#8C857A', '#B5AEA2', '#5F584F');
+        drawOutlinedEllipse(ctx, 21, 16, 15, 8, '#3B82A6', '#7DD3FC', '#255F80');
+        ctx.fillStyle = '#4D8B4E';
+        ctx.fillRect(14, 15, 4, 3);
+        ctx.fillRect(25, 13, 3, 2);
+        ctx.fillStyle = '#F472B6';
+        ctx.fillRect(15, 15, 2, 1);
+      });
+    }
+
+    if (type === 'sports_field') {
+      return this.cached(key, 48, 32, (ctx) => {
+        ctx.fillStyle = OUTLINE;
+        ctx.fillRect(2, 4, 44, 24);
+        ctx.fillStyle = '#4B8E4A';
+        ctx.fillRect(3, 5, 42, 22);
+        ctx.fillStyle = '#F8FAFC';
+        ctx.fillRect(5, 7, 38, 1);
+        ctx.fillRect(5, 24, 38, 1);
+        ctx.fillRect(5, 7, 1, 18);
+        ctx.fillRect(42, 7, 1, 18);
+        ctx.fillRect(23, 7, 1, 18);
+        ctx.fillStyle = '#E2E8F0';
+        ctx.fillRect(4, 13, 2, 6);
+        ctx.fillRect(42, 13, 2, 6);
+      });
+    }
+
+    if (type === 'monument') {
+      return this.cached(key, 32, 44, (ctx) => {
+        drawOutlinedEllipse(ctx, 16, 35, 11, 5, '#9E968C', '#C4BCB1', '#6D665D');
+        const p: Record<string, string> = {
+          O: OUTLINE,
+          S: '#B6AFA5',
+          s: '#DBD4C9',
+          d: '#7B746C',
+          G: '#F59E0B',
+          g: '#FDE047',
+        };
+        const rows = [
+          '.......OO.......',
+          '......OgGO......',
+          '......OGGO......',
+          '.....OssssO.....',
+          '.....OSSSSO.....',
+          '....OssssddO....',
+          '....OSSSSddO....',
+          '....OSSSSddO....',
+          '...OssssssddO...',
+          '...OSSSSSSddO...',
+          '..OssssssssddO..',
+          '..OSSSSSSSSddO..',
+          '.OddddddddddddO.',
+          '.OOOOOOOOOOOOOO.',
+        ];
+        stampMatrix(ctx, rows, p, 8, 16);
+      });
+    }
+
+    if (type === 'rice_hut') {
+      return this.cached(key, 34, 34, (ctx) => {
+        const p: Record<string, string> = {
+          O: OUTLINE,
+          T: '#C89B54',
+          t: '#E6BE76',
+          d: '#946A34',
+          W: '#7C4D31',
+        };
+        const rows = [
+          '.........OOOO.........',
+          '.......OOttttOO.......',
+          '.....OOttttttttOO.....',
+          '...OOttttTTTTttttOO...',
+          '..OttttTTTTTTTTddddO..',
+          '.OTTTTTTTTTTTTTdddddO.',
+          '.OddddddddddddddddddO.',
+          '..OOOWWOOOOOOOOWWOOO..',
+          '....OWWO......OWWO....',
+          '....OWWO......OWWO....',
+          '....OWWOOOOOOOOOWO....',
+          '....OWWWWWWWWWWWWO....',
+          '....OOOOOOOOOOOOOO....',
+        ];
+        stampMatrix(ctx, rows, p, 6, 12);
+      });
+    }
+
+    if (type === 'orchard_tree') {
+      return this.cached(key, 38, 44, (ctx) => {
+        ctx.fillStyle = OUTLINE;
+        ctx.fillRect(16, 26, 6, 14);
+        ctx.fillStyle = '#8B573A';
+        ctx.fillRect(17, 27, 4, 12);
+        drawOutlinedEllipse(ctx, 19, 17, 13, 11, '#4C8B48', '#74B865', '#326332');
+        drawOutlinedEllipse(ctx, 13, 15, 7, 6, '#5EA055', '#87C874', '#3D753D');
+        ctx.fillStyle = '#F97316';
+        ctx.fillRect(11, 13, 3, 3);
+        ctx.fillRect(22, 11, 3, 3);
+        ctx.fillRect(17, 19, 3, 3);
+        ctx.fillStyle = '#FDE047';
+        ctx.fillRect(12, 13, 1, 1);
+        ctx.fillRect(23, 11, 1, 1);
+      });
+    }
+
+    if (type === 'pier_dock') {
+      return this.cached(key, 40, 28, (ctx) => {
+        const p: Record<string, string> = {
+          O: OUTLINE,
+          W: '#9B6542',
+          w: '#BD8158',
+          d: '#6B3E23',
+        };
+        const rows = [
+          '..OOOOOOOOOOOOOOOOOOOOOOOOOOOO..',
+          '.OwwwwwwwwwwwwwwwwwwwwwwwwwwwwO.',
+          '.OWWWWWWWWWWWWWWWWWWWWWWWWWWWWO.',
+          '.OWWdWWdWWdWWdWWdWWdWWdWWdWWdWO.',
+          '.OddddddddddddddddddddddddddddO.',
+          '..OdddO.......OdddO......OdddO..',
+          '..OdddO.......OdddO......OdddO..',
+          '..OOOOO.......OOOOO......OOOOO..',
+        ];
+        stampMatrix(ctx, rows, p, 4, 10);
+      });
+    }
+
     // rock, iron_ore, crystal_node
     return this.cached(key, 28, 24, (ctx) => {
       const isCrystal = type === 'crystal_node';

@@ -6,6 +6,7 @@ import { BuildDrawer } from './components/BuildDrawer';
 import { CraftingDrawer } from './components/CraftingDrawer';
 import { GameHUD } from './components/GameHUD';
 import { MapConverterModal } from './components/MapConverterModal';
+import { MapInspectorDrawer } from './components/MapInspectorDrawer';
 import { MultiplayerSaveModal } from './components/MultiplayerSaveModal';
 import { SandboxToolbar } from './components/SandboxToolbar';
 import { TitleScreen } from './components/TitleScreen';
@@ -93,6 +94,7 @@ export default function App() {
   });
 
   const [converterOpen, setConverterOpen] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [assetLibraryOpen, setAssetLibraryOpen] = useState(false);
   const [multiplayerOpen, setMultiplayerOpen] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -234,11 +236,14 @@ export default function App() {
         if (assetLibraryOpen) setAssetLibraryOpen(false);
         else if (converterOpen) setConverterOpen(false);
         else if (multiplayerOpen) setMultiplayerOpen(false);
+        else if (inspectorOpen) setInspectorOpen(false);
         else if (activeDrawer) setActiveDrawer(null);
         else setScreen((s) => (s === 'PLAYING' ? 'PAUSED' : 'PLAYING'));
       } else if (e.code === 'KeyE' && screen === 'PLAYING') {
+        setInspectorOpen(false);
         setActiveDrawer((d) => (d === 'craft' ? null : 'craft'));
       } else if (e.code === 'KeyB' && screen === 'PLAYING') {
+        setInspectorOpen(false);
         setActiveDrawer((d) => (d === 'build' ? null : 'build'));
       } else if (e.code === 'Tab' && screen === 'PLAYING') {
         e.preventDefault();
@@ -251,7 +256,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [screen, assetLibraryOpen, converterOpen, multiplayerOpen, activeDrawer]);
+  }, [screen, assetLibraryOpen, converterOpen, multiplayerOpen, inspectorOpen, activeDrawer]);
 
   const handleWorldReady = (world: WorldData) => {
     setCurrentWorld(world);
@@ -369,9 +374,17 @@ export default function App() {
             roomCode={roomCode}
             remotePlayerCount={remoteNames.length}
             activeDrawer={activeDrawer}
+            inspectorOpen={inspectorOpen}
             toastMessage={toast}
             onChangeMode={handleChangeMode}
-            onToggleDrawer={(d) => setActiveDrawer((cur) => (cur === d ? null : d))}
+            onToggleDrawer={(d) => {
+              setInspectorOpen(false);
+              setActiveDrawer((cur) => (cur === d ? null : d));
+            }}
+            onToggleInspector={() => {
+              setActiveDrawer(null);
+              setInspectorOpen((v) => !v);
+            }}
             onToggleMute={() => {
               const next = !muted;
               setMuted(next);
@@ -409,6 +422,22 @@ export default function App() {
             onSelectBuilding={handleSelectBuilding}
             onTrainUnit={handleTrainUnit}
             onIssueOrder={handleIssueOrder}
+          />
+
+          <MapInspectorDrawer
+            isOpen={inspectorOpen}
+            world={simRef.current?.world || currentWorld}
+            onClose={() => setInspectorOpen(false)}
+            onFocusFeature={(feat) => {
+              simRef.current?.panToTile(feat.x, feat.y);
+              simRef.current?.setHighlightedFeature({
+                x: feat.x,
+                y: feat.y,
+                w: feat.w,
+                h: feat.h,
+                name: feat.name,
+              });
+            }}
           />
 
           <SandboxToolbar

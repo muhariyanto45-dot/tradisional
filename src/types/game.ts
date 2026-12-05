@@ -49,16 +49,16 @@ export function inferBuildingCategory(b: {
 }): BuildingCategory {
   if (b.category) return b.category;
   const n = (b.name || '').toLowerCase();
-  if (/(masjid|mosque|musholla|gereja|church|pura|temple|vihara|klenteng|shrine|chapel|cathedral)/.test(n)) {
+  if (/(masjid|mosque|musholla|mushola|langgar|surau|gereja|church|pura|temple|vihara|klenteng|shrine|chapel|cathedral)/.test(n)) {
     return 'worship';
   }
-  if (/(pasar|market|warung|shop|store|kafe|cafe|kedai|apothecary|tavern|bazaar|mart|kiosk)/.test(n)) {
+  if (/(pasar|market|warung|shop|store|toko|kios|kafe|cafe|kedai|apotek|apothecary|tavern|bazaar|mart|kiosk|swala|mini\s?market|bengkel|salon|laundry|restaurant|rumah makan)/.test(n)) {
     return 'market';
   }
-  if (/(balai|pendopo|school|sekolah|klinik|hospital|puskesmas|museum|palace|hall|office|kantor|library|station|stasiun|imperial)/.test(n)) {
+  if (/(balai|pendopo|school|sekolah|sdn|smp|sma|smk|tk\b|paud|madrasah|pesantren|kampus|universitas|klinik|hospital|puskesmas|posyandu|polindes|kantor\s?desa|kelurahan|kecamatan|museum|palace|hall|office|kantor|library|station|stasiun|imperial|pos\s?kamling)/.test(n)) {
     return 'public';
   }
-  if (/(lumbung|mill|quarry|forge|smith|farm|shed|warehouse|factory|pabrik|forestry|barracks|watchtower|outpost|beacon)/.test(n)) {
+  if (/(lumbung|mill|quarry|forge|smith|farm|shed|warehouse|gudang|factory|pabrik|forestry|barracks|watchtower|outpost|beacon|spbu|pertamini|penggilingan)/.test(n)) {
     return 'industry';
   }
   switch (b.style) {
@@ -114,6 +114,13 @@ export type PropType =
   | 'market_stall'
   | 'vendor_counter'
   | 'thorn_tree'
+  | 'bridge_deck'
+  | 'pond_basin'
+  | 'sports_field'
+  | 'monument'
+  | 'rice_hut'
+  | 'orchard_tree'
+  | 'pier_dock'
   | 'custom_prop';
 
 export interface WorldProp {
@@ -136,6 +143,7 @@ export interface GroundingCitation {
 export interface WorldTrafficRoute {
   kind: 'highway' | 'street' | 'alley' | 'bridge';
   trafficDensity: 'low' | 'medium' | 'high';
+  name?: string;
   points: Array<{ x: number; y: number }>; // tile coordinates
 }
 
@@ -143,7 +151,51 @@ export interface WorldZoneLabel {
   x: number; // tile x
   y: number; // tile y
   name: string;
-  kind: 'forest' | 'farmland' | 'rice_paddy' | 'park' | 'housing' | 'market' | 'public' | 'worship';
+  kind:
+    | 'forest'
+    | 'farmland'
+    | 'rice_paddy'
+    | 'park'
+    | 'housing'
+    | 'market'
+    | 'public'
+    | 'worship'
+    | 'water'
+    | 'sports'
+    | 'orchard';
+}
+
+export type WorldFeatureGroup = 'building' | 'zone' | 'road' | 'object';
+
+export interface WorldFeatureEntry {
+  id: string;
+  group: WorldFeatureGroup;
+  category: string;
+  name: string;
+  x: number; // tile x
+  y: number; // tile y
+  w?: number;
+  h?: number;
+  source?: 'osm' | 'geojson' | 'vision' | 'places' | 'procedural';
+}
+
+export interface WorldRecognitionSummary {
+  sourceMode: 'interactive' | 'screenshot' | 'link' | 'geojson' | 'preset';
+  hasBoundary?: boolean;
+  boundaryVertices: number;
+  counts: {
+    buildingsTotal: number;
+    housing: number;
+    market: number;
+    public: number;
+    worship: number;
+    industry: number;
+    greenZones: number;
+    waterZones: number;
+    roads: number;
+    objects: number;
+  };
+  features: WorldFeatureEntry[];
 }
 
 export interface WorldData {
@@ -170,6 +222,7 @@ export interface WorldData {
   trafficRoutes?: WorldTrafficRoute[];
   zoneLabels?: WorldZoneLabel[];
   customNpcs?: AmbientNpc[];
+  recognition?: WorldRecognitionSummary;
 }
 
 export interface ResourceStockpile {
@@ -392,6 +445,8 @@ export interface SemanticMapRoad {
   waypoints?: SemanticMapPoint[];
   kind: 'highway' | 'street' | 'alley' | 'bridge';
   trafficDensity?: 'low' | 'medium' | 'high';
+  name?: string;
+  source?: 'osm' | 'geojson' | 'vision' | 'places';
 }
 
 export type SemanticZoneKind =
@@ -404,6 +459,9 @@ export type SemanticZoneKind =
   | 'forest'
   | 'farmland'
   | 'rice_paddy'
+  | 'orchard'
+  | 'sports_field'
+  | 'pond'
   | 'housing_district'
   | 'market_district'
   | 'public_district'
@@ -417,6 +475,7 @@ export interface SemanticMapZone {
   polygon?: SemanticMapPoint[];
   kind: SemanticZoneKind;
   label?: string;
+  source?: 'osm' | 'geojson' | 'vision' | 'places';
 }
 
 export interface SemanticMapBuilding {
@@ -428,20 +487,43 @@ export interface SemanticMapBuilding {
   style: BuildingStyle;
   category?: BuildingCategory;
   label: string;
+  source?: 'osm' | 'geojson' | 'vision' | 'places';
+}
+
+export type SemanticObjectKind =
+  | 'bridge'
+  | 'pond'
+  | 'sports_field'
+  | 'monument'
+  | 'rice_hut'
+  | 'orchard'
+  | 'pier'
+  | 'market_stall'
+  | 'fountain'
+  | 'park_bench';
+
+export interface SemanticMapObject {
+  x: number; // normalized 0..100
+  y: number; // normalized 0..100
+  kind: SemanticObjectKind;
+  label: string;
+  source?: 'osm' | 'geojson' | 'vision' | 'places';
 }
 
 export interface SemanticMapBlueprint {
   name: string;
   originLabel: string;
+  sourceMode?: 'interactive' | 'screenshot' | 'link' | 'geojson' | 'preset';
   biome: BiomeType;
   suggestedWeather: WeatherCondition;
   outerBoundary?: SemanticMapPoint[];
-  exteriorMode?: 'coast_and_mountains' | 'island_ocean' | 'mountain_valley' | 'open_countryside';
+  exteriorMode?: 'open_countryside' | 'coast_and_mountains' | 'island_ocean' | 'mountain_valley';
   bayAnchor?: SemanticMapPoint;
   spawnHint?: SemanticMapPoint;
   roads: SemanticMapRoad[];
   zones: SemanticMapZone[];
   buildings: SemanticMapBuilding[];
+  objects?: SemanticMapObject[];
   treeDensity: number; // 0..100
   elevationHills: Array<{ x: number; y: number; radius: number; level: number }>;
 }

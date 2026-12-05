@@ -10,14 +10,17 @@ import { rasterizeSemanticBlueprint } from './src/shared/mapRasterizer';
 import {
   BuildingCategory,
   GroundingCitation,
+  inferBuildingCategory,
   RemotePlayer,
   RtsUnit,
   SeasonType,
   SemanticMapBlueprint,
   SemanticMapBuilding,
+  SemanticMapObject,
   SemanticMapPoint,
   SemanticMapRoad,
   SemanticMapZone,
+  SemanticObjectKind,
   WeatherCondition,
   WorldBuilding,
   WorldData,
@@ -285,6 +288,7 @@ const SEMANTIC_BLUEPRINT_SCHEMA = {
           },
           kind: { type: Type.STRING, description: 'highway, street, alley, or bridge' },
           trafficDensity: { type: Type.STRING, description: 'low, medium, or high' },
+          name: { type: Type.STRING, description: 'Road or street name if visible.' },
         },
         required: ['x1', 'y1', 'x2', 'y2', 'kind'],
       },
@@ -300,14 +304,14 @@ const SEMANTIC_BLUEPRINT_SCHEMA = {
           h: { type: Type.NUMBER },
           polygon: {
             type: Type.ARRAY,
-            description: 'Optional 4..24 vertex polygon tracing irregular forests, farmland, rice_paddy (sawah), parks, rivers, lakes, or districts.',
+            description: 'Optional 4..24 vertex polygon tracing irregular forests, farmland, rice_paddy (sawah), orchard, sports_field, pond, parks, rivers, lakes, or districts.',
             items: POINT_SCHEMA,
           },
           kind: {
             type: Type.STRING,
-            description: 'water, park, plaza, sand, cliff, urban_district, forest, farmland, rice_paddy, housing_district, market_district, public_district, or worship_district',
+            description: 'water, pond, park, plaza, sand, cliff, urban_district, forest, farmland, rice_paddy, orchard, sports_field, housing_district, market_district, public_district, or worship_district',
           },
-          label: { type: Type.STRING, description: 'Readable zone label such as Hutan Kota, Sawah Terasering, Ladang Tani, Kompleks Perumahan, Pasar Rakyat.' },
+          label: { type: Type.STRING, description: 'Readable zone label such as Hutan Kota, Sawah Terasering, Ladang Tani, Lapangan Bola, Kebun Buah, Kompleks Perumahan, Pasar Rakyat.' },
         },
         required: ['x', 'y', 'w', 'h', 'kind'],
       },
@@ -333,6 +337,23 @@ const SEMANTIC_BLUEPRINT_SCHEMA = {
           label: { type: Type.STRING },
         },
         required: ['x', 'y', 'w', 'h', 'stories', 'style', 'label'],
+      },
+    },
+    objects: {
+      type: Type.ARRAY,
+      description: 'Distinct non-building landmarks and outdoor objects visible on the map.',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          x: { type: Type.NUMBER },
+          y: { type: Type.NUMBER },
+          kind: {
+            type: Type.STRING,
+            description: 'bridge, pond, sports_field, monument, rice_hut, orchard, pier, market_stall, fountain, or park_bench',
+          },
+          label: { type: Type.STRING },
+        },
+        required: ['x', 'y', 'kind', 'label'],
       },
     },
     elevationHills: {
@@ -362,13 +383,18 @@ const SEMANTIC_BLUEPRINT_SCHEMA = {
   ],
 };
 
-function sanitizeBlueprint(raw: Partial<SemanticMapBlueprint>, fallbackLabel: string): SemanticMapBlueprint {
+function sanitizeBlueprint(
+  raw: Partial<SemanticMapBlueprint>,
+  fallbackLabel: string,
+  defaultSource: 'osm' | 'geojson' | 'vision' | 'places' = 'vision'
+): SemanticMapBlueprint {
   const validBiomes = ['temperate', 'coastal', 'urban', 'desert', 'alpine', 'tropical'] as const;
   const validWeather = ['clear', 'overcast', 'rain', 'storm', 'fog', 'snow'] as const;
   const validRoadKinds = ['highway', 'street', 'alley', 'bridge'] as const;
   const validTraffic = ['low', 'medium', 'high'] as const;
   const validZoneKinds = [
     'water',
+    'pond',
     'park',
     'plaza',
     'sand',
@@ -377,6 +403,8 @@ function sanitizeBlueprint(raw: Partial<SemanticMapBlueprint>, fallbackLabel: st
     'forest',
     'farmland',
     'rice_paddy',
+    'orchard',
+    'sports_field',
     'housing_district',
     'market_district',
     'public_district',
@@ -385,6 +413,18 @@ function sanitizeBlueprint(raw: Partial<SemanticMapBlueprint>, fallbackLabel: st
   const validStyles = ['apartment', 'house', 'commercial', 'civic', 'tower', 'warehouse'] as const;
   const validCats = ['housing', 'market', 'public', 'worship', 'industry'] as const;
   const validExtModes = ['open_countryside', 'coast_and_mountains', 'island_ocean', 'mountain_valley'] as const;
+  const validObjKinds: SemanticObjectKind[] = [
+    'bridge',
+    'pond',
+    'sports_field',
+    'monument',
+    'rice_hut',
+    'orchard',
+    'pier',
+    'market_stall',
+    'fountain',
+    'park_bench',
+  ];
 
   const clamp100 = (n: unknown, def = 50) => {
     const num = typeof n === 'number' && Number.isFinite(n) ? n : def;
@@ -402,6 +442,7 @@ function sanitizeBlueprint(raw: Partial<SemanticMapBlueprint>, fallbackLabel: st
   return {
     name: String(raw.name || fallbackLabel || 'Converted Pixel Map').slice(0, 72),
     originLabel: String(raw.originLabel || fallbackLabel || 'Real World Region').slice(0, 110),
+    sourceMode: raw.sourceMode,
     biome: validBiomes.includes(raw.biome as (typeof validBiomes)[number])
       ? (raw.biome as SemanticMapBlueprint['biome'])
       : 'urban',
@@ -421,7 +462,7 @@ function sanitizeBlueprint(raw: Partial<SemanticMapBlueprint>, fallbackLabel: st
         ? { x: clamp100(raw.spawnHint.x, 50), y: clamp100(raw.spawnHint.y, 50) }
         : undefined,
     outerBoundary: sanitizePoly(raw.outerBoundary, 140),
-    roads: (Array.isArray(raw.roads) ? raw.roads : []).slice(0, 36).map((r) => ({
+    roads: (Array.isArray(raw.roads) ? raw.roads : []).slice(0, 48).map((r) => ({
       x1: clamp100(r.x1, 10),
       y1: clamp100(r.y1, 50),
       x2: clamp100(r.x2, 90),
@@ -440,8 +481,10 @@ function sanitizeBlueprint(raw: Partial<SemanticMapBlueprint>, fallbackLabel: st
         : r.kind === 'street'
         ? 'medium'
         : 'low',
+      name: typeof r.name === 'string' ? r.name.slice(0, 48) : undefined,
+      source: r.source || defaultSource,
     })),
-    zones: (Array.isArray(raw.zones) ? raw.zones : []).slice(0, 26).map((z) => ({
+    zones: (Array.isArray(raw.zones) ? raw.zones : []).slice(0, 34).map((z) => ({
       x: clamp100(z.x, 10),
       y: clamp100(z.y, 10),
       w: Math.max(3, Math.min(95, clamp100(z.w, 15))),
@@ -451,18 +494,27 @@ function sanitizeBlueprint(raw: Partial<SemanticMapBlueprint>, fallbackLabel: st
         ? z.kind
         : 'park',
       label: typeof z.label === 'string' ? z.label.slice(0, 40) : undefined,
+      source: z.source || defaultSource,
     })),
-    buildings: (Array.isArray(raw.buildings) ? raw.buildings : []).slice(0, 42).map((b, idx) => ({
+    buildings: (Array.isArray(raw.buildings) ? raw.buildings : []).slice(0, 64).map((b, idx) => ({
       x: clamp100(b.x, 20),
       y: clamp100(b.y, 20),
-      w: Math.max(3, Math.min(22, clamp100(b.w, 8))),
-      h: Math.max(3, Math.min(22, clamp100(b.h, 8))),
+      w: Math.max(3, Math.min(22, clamp100(b.w, 6))),
+      h: Math.max(3, Math.min(22, clamp100(b.h, 6))),
       stories: Math.max(1, Math.min(4, Math.round(Number(b.stories) || 2))),
       style: validStyles.includes(b.style as (typeof validStyles)[number])
         ? b.style
         : 'commercial',
       category: validCats.includes(b.category as (typeof validCats)[number]) ? b.category : undefined,
       label: String(b.label || `Building ${idx + 1}`).slice(0, 48),
+      source: b.source || defaultSource,
+    })),
+    objects: (Array.isArray(raw.objects) ? raw.objects : []).slice(0, 42).map((o, idx) => ({
+      x: clamp100(o.x, 50),
+      y: clamp100(o.y, 50),
+      kind: validObjKinds.includes(o.kind) ? o.kind : 'monument',
+      label: String(o.label || `Object ${idx + 1}`).slice(0, 44),
+      source: o.source || defaultSource,
     })),
     elevationHills: (Array.isArray(raw.elevationHills) ? raw.elevationHills : [])
       .slice(0, 12)
@@ -480,9 +532,11 @@ interface OsmGeoResult {
   centerLat?: number;
   centerLng?: number;
   outerBoundary?: SemanticMapPoint[];
+  projectPoint: (lo: number, la: number) => SemanticMapPoint;
   roads: SemanticMapRoad[];
   zones: SemanticMapZone[];
   buildings: SemanticMapBuilding[];
+  objects: SemanticMapObject[];
   summaryText: string;
 }
 
@@ -672,157 +726,256 @@ function simplifyRing(ring: Array<[number, number]>, maxPoints = 32): Array<[num
   return simplifyCoordsDP(ring, maxPoints);
 }
 
+function inferOsmBuildingDetails(tags: Record<string, string>, fallbackIdx: number): {
+  category: BuildingCategory;
+  style: SemanticMapBuilding['style'];
+  label: string;
+  stories: number;
+  priority: number;
+} {
+  const bTag = (tags.building || '').toLowerCase();
+  const amTag = (tags.amenity || '').toLowerCase();
+  const shTag = (tags.shop || '').toLowerCase();
+  const name = (tags.name || tags['name:id'] || '').trim();
+  const combined = `${name} ${bTag} ${amTag} ${shTag}`.toLowerCase();
+
+  let category: BuildingCategory = inferBuildingCategory({ name: combined });
+  if (amTag === 'place_of_worship' || bTag === 'mosque' || bTag === 'church' || bTag === 'temple') {
+    category = 'worship';
+  } else if (
+    shTag ||
+    amTag === 'marketplace' ||
+    amTag === 'restaurant' ||
+    amTag === 'cafe' ||
+    bTag === 'commercial' ||
+    bTag === 'retail' ||
+    bTag === 'kiosk'
+  ) {
+    category = 'market';
+  } else if (
+    amTag === 'school' ||
+    amTag === 'kindergarten' ||
+    amTag === 'college' ||
+    amTag === 'hospital' ||
+    amTag === 'clinic' ||
+    amTag === 'townhall' ||
+    amTag === 'community_centre' ||
+    amTag === 'police' ||
+    amTag === 'post_office' ||
+    bTag === 'school' ||
+    bTag === 'civic' ||
+    bTag === 'public'
+  ) {
+    category = 'public';
+  } else if (
+    amTag === 'fuel' ||
+    bTag === 'warehouse' ||
+    bTag === 'industrial' ||
+    bTag === 'barn' ||
+    bTag === 'shed'
+  ) {
+    category = 'industry';
+  } else if (bTag === 'house' || bTag === 'residential' || bTag === 'apartments' || bTag === 'yes') {
+    if (!name && !amTag && !shTag) category = 'housing';
+  }
+
+  let style: SemanticMapBuilding['style'] = 'house';
+  if (category === 'worship' || category === 'public') style = 'civic';
+  else if (category === 'market') style = 'commercial';
+  else if (category === 'industry') style = 'warehouse';
+  else if (bTag === 'apartments') style = 'apartment';
+
+  const defaultLabel =
+    amTag === 'place_of_worship'
+      ? 'Tempat Ibadah'
+      : amTag === 'school'
+      ? 'Sekolah'
+      : amTag === 'marketplace'
+      ? 'Pasar'
+      : amTag === 'clinic' || amTag === 'hospital'
+      ? 'Klinik / Puskesmas'
+      : amTag === 'townhall' || amTag === 'community_centre'
+      ? 'Balai Desa'
+      : shTag
+      ? `Toko ${shTag.replace(/_/g, ' ')}`
+      : category === 'housing'
+      ? `Rumah Warga ${fallbackIdx + 1}`
+      : `Bangunan ${fallbackIdx + 1}`;
+
+  const priority =
+    category === 'worship' || category === 'public'
+      ? 4
+      : category === 'market'
+      ? 3
+      : name
+      ? 2
+      : 1;
+
+  return {
+    category,
+    style,
+    label: (name || defaultLabel).slice(0, 44),
+    stories: Math.max(1, Math.min(4, Math.round(Number(tags['building:levels']) || (category === 'housing' ? 1 : 2)))),
+    priority,
+  };
+}
+
 async function fetchRealOsmAdministrativeAndTerrain(
   placeHint: string,
   lat?: number,
-  lng?: number
+  lng?: number,
+  options?: {
+    overrideBbox?: [number, number, number, number]; // [south, west, north, east]
+    overrideProjectPoint?: (lo: number, la: number) => SemanticMapPoint;
+  }
 ): Promise<OsmGeoResult | null> {
   const cleanHint = placeHint.replace(/Custom Map Pin/gi, '').trim();
-  if (!cleanHint && (lat === undefined || lng === undefined)) return null;
+  if (!cleanHint && (lat === undefined || lng === undefined) && !options?.overrideBbox) return null;
 
   let outerRingLngLat: Array<[number, number]> | null = null;
   let resolvedName = cleanHint;
   let centerLat = lat;
   let centerLng = lng;
-  let bbox: [number, number, number, number] | null = null; // [south, west, north, east]
+  let bbox: [number, number, number, number] | null = options?.overrideBbox ?? null; // [south, west, north, east]
 
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3200);
-    let url = '';
-    if (cleanHint && !/^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?$/.test(cleanHint)) {
-      url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(
-        cleanHint
-      )}&format=jsonv2&polygon_geojson=1&addressdetails=1&limit=5`;
-    } else if (lat !== undefined && lng !== undefined) {
-      url = `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&zoom=13&format=jsonv2&polygon_geojson=1`;
-    }
-
-    if (url) {
-      const resp = await fetch(url, {
-        signal: controller.signal,
-        headers: { 'User-Agent': 'TerraPixel-Cartography/1.0' },
-      });
-      clearTimeout(timer);
-      if (resp.ok) {
-        const json = await resp.json();
-        const candidates: Array<{
-          display_name?: string;
-          lat?: string;
-          lon?: string;
-          boundingbox?: [string, string, string, string];
-          class?: string;
-          geojson?: { type?: string; coordinates?: unknown };
-        }> = Array.isArray(json) ? json : [json];
-
-        const best =
-          candidates.find(
-            (c) =>
-              c.class === 'boundary' &&
-              c.geojson &&
-              (c.geojson.type === 'Polygon' || c.geojson.type === 'MultiPolygon')
-          ) ||
-          candidates.find(
-            (c) =>
-              c.geojson && (c.geojson.type === 'Polygon' || c.geojson.type === 'MultiPolygon')
-          ) ||
-          candidates[0];
-
-        if (best) {
-          if (best.display_name) resolvedName = best.display_name.split(',').slice(0, 2).join(',').trim();
-          if (centerLat === undefined && best.lat) centerLat = Number(best.lat);
-          if (centerLng === undefined && best.lon) centerLng = Number(best.lon);
-          if (Array.isArray(best.boundingbox) && best.boundingbox.length === 4) {
-            bbox = [
-              Number(best.boundingbox[0]),
-              Number(best.boundingbox[2]),
-              Number(best.boundingbox[1]),
-              Number(best.boundingbox[3]),
-            ];
-          }
-          if (best.geojson?.type === 'Polygon' && Array.isArray(best.geojson.coordinates)) {
-            const firstRing = best.geojson.coordinates[0] as Array<[number, number]>;
-            if (Array.isArray(firstRing) && firstRing.length >= 4) {
-              outerRingLngLat = firstRing;
-            }
-          } else if (best.geojson?.type === 'MultiPolygon' && Array.isArray(best.geojson.coordinates)) {
-            const polys = best.geojson.coordinates as Array<Array<Array<[number, number]>>>;
-            let largest: Array<[number, number]> | null = null;
-            for (const poly of polys) {
-              if (poly[0] && (!largest || poly[0].length > largest.length)) {
-                largest = poly[0];
-              }
-            }
-            if (largest && largest.length >= 4) outerRingLngLat = largest;
-          }
-        }
-      }
-    }
-  } catch {
-    // Graceful skip if Nominatim times out or unreachable
-  }
-
-  // Fallback Overpass relation lookup when Nominatim returned a point/node without boundary polygon
-  if (!outerRingLngLat && centerLat !== undefined && centerLng !== undefined) {
+  // Only query Nominatim / Overpass boundary relation when we don't already have an explicit override projection (like GeoJSON)
+  if (!options?.overrideProjectPoint) {
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 3200);
-      const relQl = `[out:json][timeout:4];is_in(${centerLat.toFixed(5)},${centerLng.toFixed(5)})->.a;rel(pivot.a)["boundary"="administrative"]["admin_level"~"^(6|7|8|9|10)$"];out geom 5;`;
-      const relRes = await fetch('https://overpass-api.de/api/interpreter', {
-        method: 'POST',
-        signal: controller.signal,
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: `data=${encodeURIComponent(relQl)}`,
-      });
-      clearTimeout(timer);
-      if (relRes.ok) {
-        const relJson = (await relRes.json()) as {
-          elements?: Array<{
-            type: string;
-            tags?: Record<string, string>;
-            members?: Array<{
-              type: string;
-              role?: string;
-              geometry?: Array<{ lat: number; lon: number }>;
-            }>;
-          }>;
-        };
-        const rels = (relJson.elements || []).filter((e) => e.type === 'relation' && Array.isArray(e.members));
-        // Prefer most local administrative boundary (highest admin_level e.g. 10/9/8)
-        rels.sort((a, b) => Number(b.tags?.admin_level || 0) - Number(a.tags?.admin_level || 0));
-        for (const rel of rels) {
-          const outerWays = (rel.members || [])
-            .filter((m) => m.type === 'way' && m.role === 'outer' && Array.isArray(m.geometry) && m.geometry.length >= 2)
-            .map((m) => m.geometry!.map((g) => [g.lon, g.lat] as [number, number]));
-          const stitched = stitchOverpassWays(outerWays);
-          if (stitched && stitched.length >= 6) {
-            outerRingLngLat = stitched;
-            if (!resolvedName && rel.tags?.name) resolvedName = rel.tags.name;
-            break;
+      let url = '';
+      if (cleanHint && !/^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?$/.test(cleanHint)) {
+        url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(
+          cleanHint
+        )}&format=jsonv2&polygon_geojson=1&addressdetails=1&limit=5`;
+      } else if (lat !== undefined && lng !== undefined) {
+        url = `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&zoom=13&format=jsonv2&polygon_geojson=1`;
+      }
+
+      if (url) {
+        const resp = await fetch(url, {
+          signal: controller.signal,
+          headers: { 'User-Agent': 'TerraPixel-Cartography/1.0' },
+        });
+        clearTimeout(timer);
+        if (resp.ok) {
+          const json = await resp.json();
+          const candidates: Array<{
+            display_name?: string;
+            lat?: string;
+            lon?: string;
+            boundingbox?: [string, string, string, string];
+            class?: string;
+            geojson?: { type?: string; coordinates?: unknown };
+          }> = Array.isArray(json) ? json : [json];
+
+          const best =
+            candidates.find(
+              (c) =>
+                c.class === 'boundary' &&
+                c.geojson &&
+                (c.geojson.type === 'Polygon' || c.geojson.type === 'MultiPolygon')
+            ) ||
+            candidates.find(
+              (c) =>
+                c.geojson && (c.geojson.type === 'Polygon' || c.geojson.type === 'MultiPolygon')
+            ) ||
+            candidates[0];
+
+          if (best) {
+            if (best.display_name) resolvedName = best.display_name.split(',').slice(0, 2).join(',').trim();
+            if (centerLat === undefined && best.lat) centerLat = Number(best.lat);
+            if (centerLng === undefined && best.lon) centerLng = Number(best.lon);
+            if (!bbox && Array.isArray(best.boundingbox) && best.boundingbox.length === 4) {
+              bbox = [
+                Number(best.boundingbox[0]),
+                Number(best.boundingbox[2]),
+                Number(best.boundingbox[1]),
+                Number(best.boundingbox[3]),
+              ];
+            }
+            if (best.geojson?.type === 'Polygon' && Array.isArray(best.geojson.coordinates)) {
+              const firstRing = best.geojson.coordinates[0] as Array<[number, number]>;
+              if (Array.isArray(firstRing) && firstRing.length >= 4) {
+                outerRingLngLat = firstRing;
+              }
+            } else if (best.geojson?.type === 'MultiPolygon' && Array.isArray(best.geojson.coordinates)) {
+              const polys = best.geojson.coordinates as Array<Array<Array<[number, number]>>>;
+              let largest: Array<[number, number]> | null = null;
+              for (const poly of polys) {
+                if (poly[0] && (!largest || poly[0].length > largest.length)) {
+                  largest = poly[0];
+                }
+              }
+              if (largest && largest.length >= 4) outerRingLngLat = largest;
+            }
           }
         }
       }
     } catch {
-      // Optional Overpass boundary fallback timed out
+      // Graceful skip if Nominatim times out or unreachable
+    }
+
+    // Fallback Overpass relation lookup when Nominatim returned a point/node without boundary polygon
+    if (!outerRingLngLat && centerLat !== undefined && centerLng !== undefined) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3200);
+        const relQl = `[out:json][timeout:4];is_in(${centerLat.toFixed(5)},${centerLng.toFixed(5)})->.a;rel(pivot.a)["boundary"="administrative"]["admin_level"~"^(6|7|8|9|10)$"];out geom 5;`;
+        const relRes = await fetch('https://overpass-api.de/api/interpreter', {
+          method: 'POST',
+          signal: controller.signal,
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: `data=${encodeURIComponent(relQl)}`,
+        });
+        clearTimeout(timer);
+        if (relRes.ok) {
+          const relJson = (await relRes.json()) as {
+            elements?: Array<{
+              type: string;
+              tags?: Record<string, string>;
+              members?: Array<{
+                type: string;
+                role?: string;
+                geometry?: Array<{ lat: number; lon: number }>;
+              }>;
+            }>;
+          };
+          const rels = (relJson.elements || []).filter((e) => e.type === 'relation' && Array.isArray(e.members));
+          rels.sort((a, b) => Number(b.tags?.admin_level || 0) - Number(a.tags?.admin_level || 0));
+          for (const rel of rels) {
+            const outerWays = (rel.members || [])
+              .filter((m) => m.type === 'way' && m.role === 'outer' && Array.isArray(m.geometry) && m.geometry.length >= 2)
+              .map((m) => m.geometry!.map((g) => [g.lon, g.lat] as [number, number]));
+            const stitched = stitchOverpassWays(outerWays);
+            if (stitched && stitched.length >= 6) {
+              outerRingLngLat = stitched;
+              if (!resolvedName && rel.tags?.name) resolvedName = rel.tags.name;
+              break;
+            }
+          }
+        }
+      } catch {
+        // Optional Overpass boundary fallback timed out
+      }
     }
   }
 
   // Fallback bbox around center coordinate if polygon had no bbox
   if (!bbox && centerLat !== undefined && centerLng !== undefined) {
-    bbox = [centerLat - 0.015, centerLng - 0.015, centerLat + 0.015, centerLng + 0.015];
+    bbox = [centerLat - 0.012, centerLng - 0.012, centerLat + 0.012, centerLng + 0.012];
   }
   if (!bbox) return null;
 
   let [south, west, north, east] = bbox;
-  // Clamp overly huge province/country bboxes around center so Overpass stays fast & readable
-  if (north - south > 0.25 && centerLat !== undefined && centerLng !== undefined) {
-    south = centerLat - 0.06;
-    north = centerLat + 0.06;
-    west = centerLng - 0.06;
-    east = centerLng + 0.06;
+  if (!options?.overrideBbox && north - south > 0.25 && centerLat !== undefined && centerLng !== undefined) {
+    south = centerLat - 0.05;
+    north = centerLat + 0.05;
+    west = centerLng - 0.05;
+    east = centerLng + 0.05;
   }
 
-  if (outerRingLngLat && outerRingLngLat.length >= 4) {
+  if (!options?.overrideProjectPoint && outerRingLngLat && outerRingLngLat.length >= 4) {
     let minLng = Infinity;
     let maxLng = -Infinity;
     let minLat = Infinity;
@@ -847,33 +1000,37 @@ async function fetchRealOsmAdministrativeAndTerrain(
   const offsetX = padMargin + ((maxSpan - spanLng) / (2 * maxSpan)) * drawSpan;
   const offsetY = padMargin + ((maxSpan - spanLat) / (2 * maxSpan)) * drawSpan;
 
-  const projectPoint = (lo: number, la: number): SemanticMapPoint => ({
-    x: Math.round(Math.max(2, Math.min(98, offsetX + (((lo - west) * cosLat) / maxSpan) * drawSpan)) * 10) / 10,
-    y: Math.round(Math.max(2, Math.min(98, offsetY + ((north - la) / maxSpan) * drawSpan)) * 10) / 10,
-  });
+  const projectPoint =
+    options?.overrideProjectPoint ??
+    ((lo: number, la: number): SemanticMapPoint => ({
+      x: Math.round(Math.max(2, Math.min(98, offsetX + (((lo - west) * cosLat) / maxSpan) * drawSpan)) * 10) / 10,
+      y: Math.round(Math.max(2, Math.min(98, offsetY + ((north - la) / maxSpan) * drawSpan)) * 10) / 10,
+    }));
 
-  const outerBoundary = outerRingLngLat
-    ? simplifyCoordsDP(outerRingLngLat, 96).map(([lo, la]) => projectPoint(lo, la))
-    : undefined;
+  const outerBoundary =
+    !options?.overrideProjectPoint && outerRingLngLat
+      ? simplifyCoordsDP(outerRingLngLat, 96).map(([lo, la]) => projectPoint(lo, la))
+      : undefined;
 
   const roads: SemanticMapRoad[] = [];
   const zones: SemanticMapZone[] = [];
-  const buildings: SemanticMapBuilding[] = [];
+  const rawBuildings: Array<SemanticMapBuilding & { _prio: number }> = [];
+  const objects: SemanticMapObject[] = [];
 
-  // Optional Overpass API real roads, green zones & categorized POIs
+  // Expanded Overpass query capturing real building footprints, shops, leisure fields, bridges, crops & POIs
   try {
-    const qLatSpan = Math.min(0.06, (north - south) * 0.65);
-    const qLngSpan = Math.min(0.06, (east - west) * 0.65);
+    const qLatSpan = Math.min(0.055, Math.max(0.004, (north - south) * 0.55));
+    const qLngSpan = Math.min(0.055, Math.max(0.004, (east - west) * 0.55));
     const qCenterLat = centerLat ?? midLat;
     const qCenterLng = centerLng ?? (west + east) * 0.5;
     const qBbox = `${(qCenterLat - qLatSpan).toFixed(5)},${(qCenterLng - qLngSpan).toFixed(5)},${(
       qCenterLat + qLatSpan
     ).toFixed(5)},${(qCenterLng + qLngSpan).toFixed(5)}`;
 
-    const overpassQl = `[out:json][timeout:4];(way["highway"~"motorway|trunk|primary|secondary|tertiary|residential"](${qBbox});way["waterway"~"river|canal"](${qBbox});way["landuse"~"forest|farmland|orchard|meadow|residential|commercial|retail"](${qBbox});way["natural"~"wood|water"](${qBbox});node["amenity"~"place_of_worship|marketplace|school|hospital|townhall|community_centre"](${qBbox}););out geom 70;`;
+    const overpassQl = `[out:json][timeout:6];(way["highway"~"motorway|trunk|primary|secondary|tertiary|residential|unclassified|track"](${qBbox});way["waterway"~"river|canal|stream"](${qBbox});way["landuse"~"forest|farmland|orchard|meadow|residential|commercial|retail|industrial"](${qBbox});way["natural"~"wood|water|wetland"](${qBbox});way["leisure"~"park|pitch|garden|stadium|playground"](${qBbox});way["building"](${qBbox});way["amenity"](${qBbox});node["amenity"~"place_of_worship|marketplace|school|kindergarten|college|hospital|clinic|townhall|community_centre|police|post_office|fuel"](${qBbox});node["shop"](${qBbox});node["historic"~"monument|memorial"](${qBbox});node["man_made"~"pier|tower|water_tower|bridge"](${qBbox}););out geom 260;`;
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3600);
+    const timer = setTimeout(() => controller.abort(), 5200);
     const ovRes = await fetch('https://overpass-api.de/api/interpreter', {
       method: 'POST',
       signal: controller.signal,
@@ -898,17 +1055,46 @@ async function fetchRealOsmAdministrativeAndTerrain(
         if (el.type === 'way' && Array.isArray(el.geometry) && el.geometry.length >= 2) {
           const pts = simplifyRing(
             el.geometry.map((g) => [g.lon, g.lat] as [number, number]),
-            10
+            12
           ).map(([lo, la]) => projectPoint(lo, la));
 
-          if (tags.highway && roads.length < 18) {
+          let minX = 100;
+          let maxX = 0;
+          let minY = 100;
+          let maxY = 0;
+          for (const p of pts) {
+            if (p.x < minX) minX = p.x;
+            if (p.x > maxX) maxX = p.x;
+            if (p.y < minY) minY = p.y;
+            if (p.y > maxY) maxY = p.y;
+          }
+
+          if ((tags.building || (tags.amenity && !tags.landuse && !tags.leisure)) && rawBuildings.length < 96) {
+            const info = inferOsmBuildingDetails(tags, rawBuildings.length);
+            const bw = Math.max(3, Math.min(12, maxX - minX));
+            const bh = Math.max(3, Math.min(12, maxY - minY));
+            rawBuildings.push({
+              x: Math.max(2, Math.min(95, minX)),
+              y: Math.max(2, Math.min(95, minY)),
+              w: bw,
+              h: bh,
+              stories: info.stories,
+              style: info.style,
+              category: info.category,
+              label: info.label,
+              source: 'osm',
+              _prio: info.priority,
+            });
+          } else if (tags.highway && roads.length < 28) {
             const hw = tags.highway;
-            const kind: SemanticMapRoad['kind'] =
-              hw === 'motorway' || hw === 'trunk' || hw === 'primary'
-                ? 'highway'
-                : hw === 'secondary' || hw === 'tertiary'
-                ? 'street'
-                : 'alley';
+            const isBridge = tags.bridge === 'yes' || tags.bridge === 'viaduct';
+            const kind: SemanticMapRoad['kind'] = isBridge
+              ? 'bridge'
+              : hw === 'motorway' || hw === 'trunk' || hw === 'primary'
+              ? 'highway'
+              : hw === 'secondary' || hw === 'tertiary'
+              ? 'street'
+              : 'alley';
             const trafficDensity: SemanticMapRoad['trafficDensity'] =
               kind === 'highway' ? 'high' : kind === 'street' ? 'medium' : 'low';
             roads.push({
@@ -919,60 +1105,95 @@ async function fetchRealOsmAdministrativeAndTerrain(
               waypoints: pts,
               kind,
               trafficDensity,
+              name: tags.name ? tags.name.slice(0, 44) : undefined,
+              source: 'osm',
             });
-          } else if ((tags.landuse || tags.natural || tags.waterway) && zones.length < 14 && pts.length >= 3) {
-            let minX = 100;
-            let maxX = 0;
-            let minY = 100;
-            let maxY = 0;
-            for (const p of pts) {
-              if (p.x < minX) minX = p.x;
-              if (p.x > maxX) maxX = p.x;
-              if (p.y < minY) minY = p.y;
-              if (p.y > maxY) maxY = p.y;
+            if (isBridge && objects.length < 28) {
+              const mid = pts[Math.floor(pts.length / 2)];
+              objects.push({
+                x: mid.x,
+                y: mid.y,
+                kind: 'bridge',
+                label: tags.name ? `Jembatan ${tags.name}` : 'Jembatan',
+                source: 'osm',
+              });
             }
-            const lu = tags.landuse || tags.natural || tags.waterway || '';
+          } else if ((tags.landuse || tags.natural || tags.waterway || tags.leisure) && zones.length < 22 && pts.length >= 2) {
+            const lu = tags.landuse || tags.natural || tags.leisure || tags.waterway || '';
             const lowerName = (tags.name || '').toLowerCase();
             let kind: SemanticMapZone['kind'] = 'park';
-            if (lu === 'water' || lu === 'river' || lu === 'canal') kind = 'water';
-            else if (lu === 'forest' || lu === 'wood') kind = 'forest';
-            else if (lu === 'farmland' || lu === 'orchard') {
+            if (tags.water === 'pond' || tags.water === 'reservoir' || /(kolam|embung|pond)/.test(lowerName)) {
+              kind = 'pond';
+            } else if (lu === 'water' || lu === 'river' || lu === 'canal' || lu === 'stream' || lu === 'wetland') {
+              kind = 'water';
+            } else if (lu === 'forest' || lu === 'wood') {
+              kind = 'forest';
+            } else if (lu === 'orchard') {
+              kind = 'orchard';
+            } else if (lu === 'farmland') {
               kind = /(sawah|padi|rice)/.test(lowerName) || tags.crop === 'rice' ? 'rice_paddy' : 'farmland';
-            } else if (lu === 'residential') kind = 'housing_district';
-            else if (lu === 'commercial' || lu === 'retail') kind = 'market_district';
+            } else if (lu === 'pitch' || lu === 'stadium' || lu === 'playground') {
+              kind = 'sports_field';
+            } else if (lu === 'residential') {
+              kind = 'housing_district';
+            } else if (lu === 'commercial' || lu === 'retail') {
+              kind = 'market_district';
+            }
 
-            zones.push({
-              x: minX,
-              y: minY,
-              w: Math.max(4, maxX - minX),
-              h: Math.max(4, maxY - minY),
-              polygon: pts.length >= 4 ? pts : undefined,
+            if (pts.length >= 3) {
+              zones.push({
+                x: minX,
+                y: minY,
+                w: Math.max(4, maxX - minX),
+                h: Math.max(4, maxY - minY),
+                polygon: pts.length >= 4 ? pts : undefined,
+                kind,
+                label: tags.name ? tags.name.slice(0, 36) : undefined,
+                source: 'osm',
+              });
+            }
+
+            if ((kind === 'pond' || kind === 'sports_field' || kind === 'orchard') && objects.length < 28) {
+              objects.push({
+                x: (minX + maxX) * 0.5,
+                y: (minY + maxY) * 0.5,
+                kind,
+                label: tags.name || (kind === 'pond' ? 'Kolam / Embung' : kind === 'sports_field' ? 'Lapangan' : 'Kebun Buah'),
+                source: 'osm',
+              });
+            }
+          }
+        } else if (el.type === 'node' && el.lat !== undefined && el.lon !== undefined) {
+          const p = projectPoint(el.lon, el.lat);
+          if ((tags.historic || tags.man_made) && objects.length < 28) {
+            const kind: SemanticObjectKind =
+              tags.man_made === 'pier'
+                ? 'pier'
+                : tags.man_made === 'bridge'
+                ? 'bridge'
+                : 'monument';
+            objects.push({
+              x: p.x,
+              y: p.y,
               kind,
-              label: tags.name ? tags.name.slice(0, 32) : undefined,
+              label: (tags.name || tags.historic || tags.man_made || 'Landmark').slice(0, 36),
+              source: 'osm',
+            });
+          } else if ((tags.amenity || tags.shop) && rawBuildings.length < 96) {
+            const info = inferOsmBuildingDetails(tags, rawBuildings.length);
+            rawBuildings.push({
+              x: Math.max(4, Math.min(90, p.x - 2.5)),
+              y: Math.max(4, Math.min(90, p.y - 2.5)),
+              w: 5,
+              h: 5,
+              stories: info.stories,
+              style: info.style,
+              category: info.category,
+              label: info.label,
+              source: 'osm',
+              _prio: info.priority + 1,
             });
           }
-        } else if (el.type === 'node' && el.lat !== undefined && el.lon !== undefined && buildings.length < 14) {
-          const p = projectPoint(el.lon, el.lat);
-          const am = tags.amenity || '';
-          let category: BuildingCategory = 'public';
-          let style: SemanticMapBuilding['style'] = 'civic';
-          if (am === 'place_of_worship') {
-            category = 'worship';
-            style = 'civic';
-          } else if (am === 'marketplace') {
-            category = 'market';
-            style = 'commercial';
-          }
-          buildings.push({
-            x: Math.max(4, Math.min(88, p.x - 3)),
-            y: Math.max(4, Math.min(88, p.y - 3)),
-            w: 6,
-            h: 6,
-            stories: 2,
-            style,
-            category,
-            label: (tags.name || am.replace(/_/g, ' ') || 'Landmark').slice(0, 36),
-          });
         }
       }
     }
@@ -980,11 +1201,15 @@ async function fetchRealOsmAdministrativeAndTerrain(
     // Overpass optional enrichment timed out; outerBoundary + Gemini still succeeds cleanly
   }
 
+  rawBuildings.sort((a, b) => b._prio - a._prio);
+  const buildings: SemanticMapBuilding[] = rawBuildings.slice(0, 48).map(({ _prio: _ignored, ...b }) => b);
+
   const summaryText = [
     outerBoundary ? `Real OSM administrative polygon captured (${outerBoundary.length} vertices).` : '',
     roads.length ? `${roads.length} real OSM roads captured.` : '',
-    zones.length ? `${zones.length} real OSM land-use/water zones captured.` : '',
-    buildings.length ? `${buildings.length} real OSM public/market/worship POIs captured.` : '',
+    zones.length ? `${zones.length} real OSM land-use/water/sports zones captured.` : '',
+    buildings.length ? `${buildings.length} real OSM building footprints & POIs captured.` : '',
+    objects.length ? `${objects.length} real OSM bridges/monuments/fields/ponds captured.` : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -994,9 +1219,11 @@ async function fetchRealOsmAdministrativeAndTerrain(
     centerLat,
     centerLng,
     outerBoundary,
+    projectPoint,
     roads,
     zones,
     buildings,
+    objects,
     summaryText,
   };
 }
@@ -1104,6 +1331,126 @@ function broadcastToRoom(room: RoomState, payload: unknown, excludeClientId?: st
   }
 }
 
+function makeBboxProjector(bbox: [number, number, number, number]): (lo: number, la: number) => SemanticMapPoint {
+  const [south, west, north, east] = bbox;
+  const midLat = (south + north) * 0.5;
+  const cosLat = Math.max(0.25, Math.cos((midLat * Math.PI) / 180));
+  const spanLng = Math.max(1e-5, (east - west) * cosLat);
+  const spanLat = Math.max(1e-5, north - south);
+  const maxSpan = Math.max(spanLng, spanLat);
+  const padMargin = 8;
+  const drawSpan = 100 - padMargin * 2;
+  const offsetX = padMargin + ((maxSpan - spanLng) / (2 * maxSpan)) * drawSpan;
+  const offsetY = padMargin + ((maxSpan - spanLat) / (2 * maxSpan)) * drawSpan;
+  return (lo: number, la: number): SemanticMapPoint => ({
+    x: Math.round(Math.max(2, Math.min(98, offsetX + (((lo - west) * cosLat) / maxSpan) * drawSpan)) * 10) / 10,
+    y: Math.round(Math.max(2, Math.min(98, offsetY + ((north - la) / maxSpan) * drawSpan)) * 10) / 10,
+  });
+}
+
+function mergeDeduplicatedBuildings(
+  lists: SemanticMapBuilding[][],
+  maxCount = 60
+): SemanticMapBuilding[] {
+  const out: SemanticMapBuilding[] = [];
+  for (const list of lists) {
+    for (const b of list) {
+      if (out.length >= maxCount) break;
+      const cx = b.x + b.w * 0.5;
+      const cy = b.y + b.h * 0.5;
+      const normLabel = b.label.toLowerCase().trim();
+      const dup = out.some((e) => {
+        const ex = e.x + e.w * 0.5;
+        const ey = e.y + e.h * 0.5;
+        const close = Math.hypot(cx - ex, cy - ey) < 2.6;
+        const sameName = normLabel.length > 3 && e.label.toLowerCase().trim() === normLabel;
+        return close || sameName;
+      });
+      if (!dup) out.push(b);
+    }
+  }
+  return out;
+}
+
+function mergeDeduplicatedObjects(
+  lists: SemanticMapObject[][],
+  maxCount = 36
+): SemanticMapObject[] {
+  const out: SemanticMapObject[] = [];
+  for (const list of lists) {
+    for (const obj of list) {
+      if (out.length >= maxCount) break;
+      const dup = out.some(
+        (e) =>
+          e.kind === obj.kind &&
+          Math.hypot(e.x - obj.x, e.y - obj.y) < 3.2
+      );
+      if (!dup) out.push(obj);
+    }
+  }
+  return out;
+}
+
+function convertDetailedPlaceToFeature(
+  place: { name: string; primaryType?: string; lat?: number; lng?: number },
+  projectFn: (lo: number, la: number) => SemanticMapPoint,
+  idx: number
+): { building?: SemanticMapBuilding; object?: SemanticMapObject } {
+  const pt =
+    typeof place.lat === 'number' && typeof place.lng === 'number'
+      ? projectFn(place.lng, place.lat)
+      : { x: 24 + ((idx * 17) % 52), y: 24 + ((idx * 23) % 52) };
+  const pType = (place.primaryType || '').toLowerCase();
+  const label = place.name.trim().slice(0, 44);
+  if (!label) return {};
+
+  if (pType.includes('park') || pType.includes('garden') || pType.includes('campground')) {
+    return {
+      object: {
+        x: pt.x,
+        y: pt.y,
+        kind: pType.includes('playground') ? 'sports_field' : 'orchard',
+        label,
+        source: 'places',
+      },
+    };
+  }
+  if (pType.includes('monument') || pType.includes('landmark') || pType.includes('tourist_attraction')) {
+    return {
+      object: {
+        x: pt.x,
+        y: pt.y,
+        kind: 'monument',
+        label,
+        source: 'places',
+      },
+    };
+  }
+
+  const category = inferBuildingCategory({ name: `${label} ${pType}` });
+  const style: SemanticMapBuilding['style'] =
+    category === 'worship' || category === 'public'
+      ? 'civic'
+      : category === 'market'
+      ? 'commercial'
+      : category === 'industry'
+      ? 'warehouse'
+      : 'house';
+  return {
+    building: {
+      x: Math.max(4, Math.min(90, pt.x - 2.5)),
+      y: Math.max(4, Math.min(90, pt.y - 2.5)),
+      w: 5,
+      h: 5,
+      stories: category === 'housing' ? 1 : 2,
+      style,
+      category,
+      label,
+      source: 'places',
+    },
+  };
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '14mb' }));
@@ -1120,11 +1467,17 @@ async function startServer() {
         mimeType,
         tracedBoundary,
         outerRingLngLat,
+        embeddedRoads,
+        embeddedZones,
+        embeddedBuildings,
+        embeddedObjects,
         queryOrUrl,
         lat,
         lng,
+        mapBounds,
         locationName,
         nearbyPlaces,
+        nearbyPlacesDetailed,
         scaleRatio = 4,
       } = req.body ?? {};
 
@@ -1153,7 +1506,7 @@ async function startServer() {
             : undefined;
 
         const imageHash = crypto.createHash('sha256').update(cleanBase64).digest('hex').slice(0, 20);
-        const cacheKey = `screenshot:${imageHash}:${String(locationName || '').trim()}:${
+        const cacheKey = `screenshot:v2:${imageHash}:${String(locationName || '').trim()}:${
           sanitizedClientBoundary?.length || 0
         }`;
         const cached = getCachedBlueprint(cacheKey);
@@ -1170,17 +1523,18 @@ async function startServer() {
         }
 
         const ai = getGeminiClient();
-        const promptText = `Analyze this Google Maps / satellite / street map / regional boundary screenshot carefully.
-Convert the visible geography into an organic, non-boxy normalized 0..100 coordinate layout for a 16-bit pixel-art open-world RPG & RTS map at 1:${safeScale} scale.
+        const promptText = `Analyze this Google Maps / satellite / street map / regional boundary screenshot with deep cartographic detail.
+Extract EVERY visible geographic feature into normalized 0..100 coordinates for a 16-bit pixel-art open-world RPG & RTS map at 1:${safeScale} scale.
 Rules:
-- Trace the exact real administrative border / dashed red-orange outline / island silhouette in outerBoundary (16..90 vertices) and set exteriorMode to 'open_countryside' (unless clearly an island/coastline). Never round or simplify an irregular administrative boundary into an oval or rectangle.
-- Trace EVERY major road, curved avenue, highway, river bridge, and street using smooth waypoints arrays (2..10 vertices per curved road) in normalized 0..100 coordinates.
-- Classify green zones (forest, farmland, rice_paddy, park), waterways (water), and district clusters (housing_district, market_district, public_district, worship_district) using irregular polygon arrays on zones.
-- Set spawnHint near the main landmark, crossing, or central village cluster.
-- Place building footprints matching visible building clusters, categorized by 'housing', 'market', 'public', 'worship', or 'industry'.
+- Trace the exact real administrative border / dashed crimson/red-orange/pink outline / island silhouette in outerBoundary (16..90 vertices) and set exteriorMode to 'open_countryside' (unless clearly an island/coastline). Never round or simplify an irregular administrative boundary into an oval or rectangle.
+- Trace EVERY major road, curved avenue, highway, village lane, and bridge using smooth waypoints arrays (2..12 vertices per curved road), including road names if readable!
+- Classify ALL visible land-use & green zones using irregular polygon arrays on zones: 'forest' (Hutan/Kebun Lebat), 'farmland' (Ladang), 'rice_paddy' (Sawah/Terassering), 'orchard' (Kebun Buah), 'sports_field' (Lapangan Bola/Alun-Alun), 'park' (Taman), 'water' (Sungai/Danau), 'pond' (Kolam/Embung), and district clusters ('housing_district', 'market_district', 'public_district', 'worship_district').
+- Extract up to 40 distinct visible building footprints or village clusters categorized accurately into 'housing' (Rumah/Perumahan), 'market' (Pasar/Toko/Warung), 'public' (Sekolah/Balai/Klinik/Puskesmas/Kantor), 'worship' (Masjid/Mushola/Gereja/Pura), or 'industry' (Gudang/Pabrik/Penggilingan), with readable labels.
+- Extract visible outdoor non-building objects in objects[]: 'bridge' (Jembatan), 'pond' (Kolam/Embung), 'sports_field' (Lapangan), 'monument' (Tugu/Monumen/Gapura), 'rice_hut' (Gubuk Sawah), 'orchard' (Pohon Buah/Kebun), 'pier' (Dermaga), 'market_stall' (Lapak Pasar), 'fountain' (Air Mancur).
+- Set spawnHint near the main landmark, village hall, crossing, or central cluster.
 ${
   sanitizedClientBoundary
-    ? `Client boundary contour already extracted with ${sanitizedClientBoundary.length} vertices; align roads, zones, and landmarks inside that exact region.`
+    ? `Client boundary contour already extracted with ${sanitizedClientBoundary.length} vertices; align roads, zones, buildings, and objects inside that exact region.`
     : ''
 }
 ${locationName ? `Location hint: ${String(locationName).slice(0, 100)}` : ''}`;
@@ -1204,7 +1558,8 @@ ${locationName ? `Location hint: ${String(locationName).slice(0, 100)}` : ''}`;
         });
 
         const parsed = safeParseJsonObject<Partial<SemanticMapBlueprint>>(response.text);
-        const blueprint = sanitizeBlueprint(parsed, String(locationName || 'Screenshot Region'));
+        const blueprint = sanitizeBlueprint(parsed, String(locationName || 'Screenshot Region'), 'vision');
+        blueprint.sourceMode = 'screenshot';
         if (sanitizedClientBoundary && sanitizedClientBoundary.length >= 8) {
           blueprint.outerBoundary = sanitizedClientBoundary;
           if (!blueprint.exteriorMode) blueprint.exteriorMode = 'open_countryside';
@@ -1241,7 +1596,13 @@ ${locationName ? `Location hint: ${String(locationName).slice(0, 100)}` : ''}`;
 
         const projected = projectRingAndBbox(cleanRing, 104);
         const areaLabel = String(locationName || 'GeoJSON Territory').trim();
-        const cacheKey = `geojson:${projected.centerLat.toFixed(4)},${projected.centerLng.toFixed(4)}:${cleanRing.length}:${areaLabel.toLowerCase()}`;
+        const geoEmbedCount =
+          (Array.isArray(embeddedRoads) ? embeddedRoads.length : 0) +
+          (Array.isArray(embeddedZones) ? embeddedZones.length : 0) +
+          (Array.isArray(embeddedBuildings) ? embeddedBuildings.length : 0) +
+          (Array.isArray(embeddedObjects) ? embeddedObjects.length : 0);
+
+        const cacheKey = `geojson:v2:${projected.centerLat.toFixed(4)},${projected.centerLng.toFixed(4)}:${cleanRing.length}:${geoEmbedCount}:${areaLabel.toLowerCase()}`;
         const cached = getCachedBlueprint(cacheKey);
         if (cached) {
           const world = rasterizeSemanticBlueprint(cached.blueprint, {
@@ -1256,18 +1617,41 @@ ${locationName ? `Location hint: ${String(locationName).slice(0, 100)}` : ''}`;
         }
 
         const ai = getGeminiClient();
+        // Use the EXACT GeoJSON bounding box + projection so OSM features align 1:1 inside the GeoJSON polygon
         const osmData = await fetchRealOsmAdministrativeAndTerrain(
           areaLabel,
           projected.centerLat,
-          projected.centerLng
+          projected.centerLng,
+          {
+            overrideBbox: projected.bbox,
+            overrideProjectPoint: projected.projectPoint,
+          }
         );
+
+        const clientRoads: SemanticMapRoad[] = Array.isArray(embeddedRoads)
+          ? embeddedRoads.slice(0, 24)
+          : [];
+        const clientZones: SemanticMapZone[] = Array.isArray(embeddedZones)
+          ? embeddedZones.slice(0, 20)
+          : [];
+        const clientBuildings: SemanticMapBuilding[] = Array.isArray(embeddedBuildings)
+          ? embeddedBuildings.slice(0, 40)
+          : [];
+        const clientObjects: SemanticMapObject[] = Array.isArray(embeddedObjects)
+          ? embeddedObjects.slice(0, 28)
+          : [];
 
         const geoSynthesisPrompt = `Create an authentic 0..100 normalized pixel-map blueprint at 1:${safeScale} scale inside the exact provided GeoJSON administrative territory "${areaLabel}" (center ${projected.centerLat.toFixed(5)}, ${projected.centerLng.toFixed(5)}).
 CRITICAL RULES:
 1. Keep exteriorMode = 'open_countryside' so areas outside the administrative polygon remain open, misty countryside.
-2. Provide curved roads with trafficDensity ('high', 'medium', 'low'), green zones ('forest', 'farmland', 'rice_paddy', 'park'), waterways ('water'), and distinct district zones ('housing_district', 'market_district', 'public_district', 'worship_district').
-3. Categorize all buildings ('housing', 'market', 'public', 'worship', 'industry') with Indonesian/local labels matching the territory.
-${osmData?.summaryText ? `OSM Geometry Context: ${osmData.summaryText}` : ''}`;
+2. Provide curved roads with trafficDensity ('high', 'medium', 'low'), green & water zones ('forest', 'farmland', 'rice_paddy', 'orchard', 'sports_field', 'pond', 'park', 'water'), and distinct district zones ('housing_district', 'market_district', 'public_district', 'worship_district').
+3. Categorize all buildings ('housing', 'market', 'public', 'worship', 'industry') with Indonesian/local labels matching the territory, and populate objects[] ('bridge', 'pond', 'sports_field', 'monument', 'rice_hut', 'orchard', 'pier').
+${
+  geoEmbedCount > 0
+    ? `Embedded GeoJSON layers already include ${clientRoads.length} roads, ${clientZones.length} zones, ${clientBuildings.length} buildings, ${clientObjects.length} objects.`
+    : ''
+}
+${osmData?.summaryText ? `Aligned OSM Geometry Context: ${osmData.summaryText}` : ''}`;
 
         const bpRes = await generateContentWithResilience(ai, {
           contents: geoSynthesisPrompt,
@@ -1278,21 +1662,32 @@ ${osmData?.summaryText ? `OSM Geometry Context: ${osmData.summaryText}` : ''}`;
         });
 
         const parsedBp = safeParseJsonObject<Partial<SemanticMapBlueprint>>(bpRes.text);
-        const blueprint = sanitizeBlueprint(parsedBp, areaLabel);
+        const blueprint = sanitizeBlueprint(parsedBp, areaLabel, 'vision');
+        blueprint.sourceMode = 'geojson';
         blueprint.outerBoundary = projected.outerBoundary;
         blueprint.exteriorMode = 'open_countryside';
 
-        if (osmData) {
-          if (osmData.roads.length >= 3) {
-            blueprint.roads = [...osmData.roads.slice(0, 18), ...blueprint.roads.slice(0, 6)];
-          }
-          if (osmData.zones.length > 0) {
-            blueprint.zones = [...osmData.zones.slice(0, 12), ...blueprint.zones.slice(0, 10)];
-          }
-          if (osmData.buildings.length > 0) {
-            blueprint.buildings = [...osmData.buildings.slice(0, 12), ...blueprint.buildings.slice(0, 14)];
-          }
-        }
+        blueprint.roads = [
+          ...clientRoads,
+          ...(osmData?.roads ?? []),
+          ...blueprint.roads.slice(0, 8),
+        ].slice(0, 44);
+
+        blueprint.zones = [
+          ...clientZones,
+          ...(osmData?.zones ?? []),
+          ...blueprint.zones.slice(0, 10),
+        ].slice(0, 32);
+
+        blueprint.buildings = mergeDeduplicatedBuildings(
+          [clientBuildings, osmData?.buildings ?? [], blueprint.buildings],
+          60
+        );
+
+        blueprint.objects = mergeDeduplicatedObjects(
+          [clientObjects, osmData?.objects ?? [], blueprint.objects ?? []],
+          34
+        );
 
         setCachedBlueprint(cacheKey, { blueprint, citations: [], createdAt: Date.now() });
         const world = rasterizeSemanticBlueprint(blueprint, {
@@ -1330,13 +1725,46 @@ ${osmData?.summaryText ? `OSM Geometry Context: ${osmData.summaryText}` : ''}`;
         placeHint = String(locationName || parsedInput.placeHint || rawLinkInput).trim();
       }
 
-      const cleanNearby = Array.isArray(nearbyPlaces)
-        ? nearbyPlaces.map((p) => String(p).trim()).filter(Boolean).slice(0, 10)
-        : [];
+      const validBounds: [number, number, number, number] | undefined =
+        mapBounds &&
+        Number.isFinite(Number(mapBounds.south)) &&
+        Number.isFinite(Number(mapBounds.west)) &&
+        Number.isFinite(Number(mapBounds.north)) &&
+        Number.isFinite(Number(mapBounds.east)) &&
+        Number(mapBounds.north) > Number(mapBounds.south) &&
+        Number(mapBounds.east) > Number(mapBounds.west)
+          ? [
+              Number(mapBounds.south),
+              Number(mapBounds.west),
+              Number(mapBounds.north),
+              Number(mapBounds.east),
+            ]
+          : undefined;
 
-      const cacheKey = `geo:${resolvedLat !== undefined ? resolvedLat.toFixed(4) : ''},${
+      const detailedPlaces: Array<{ name: string; primaryType?: string; lat?: number; lng?: number }> =
+        Array.isArray(nearbyPlacesDetailed)
+          ? nearbyPlacesDetailed
+              .filter((p) => p && typeof p.name === 'string' && p.name.trim())
+              .slice(0, 18)
+              .map((p) => ({
+                name: String(p.name).trim(),
+                primaryType: typeof p.primaryType === 'string' ? p.primaryType : undefined,
+                lat: Number.isFinite(Number(p.lat)) ? Number(p.lat) : undefined,
+                lng: Number.isFinite(Number(p.lng)) ? Number(p.lng) : undefined,
+              }))
+          : [];
+
+      const cleanNearby = Array.isArray(nearbyPlaces)
+        ? nearbyPlaces.map((p) => String(p).trim()).filter(Boolean).slice(0, 14)
+        : detailedPlaces.map((p) => p.name).slice(0, 14);
+
+      const boundsKey = validBounds
+        ? validBounds.map((v) => v.toFixed(4)).join(',')
+        : '';
+
+      const cacheKey = `geo:v2:${resolvedLat !== undefined ? resolvedLat.toFixed(4) : ''},${
         resolvedLng !== undefined ? resolvedLng.toFixed(4) : ''
-      }:${placeHint.toLowerCase()}:${cleanNearby.join('|')}`;
+      }:${boundsKey}:${placeHint.toLowerCase()}:${cleanNearby.join('|')}`;
       const cached = getCachedBlueprint(cacheKey);
       if (cached) {
         const world = rasterizeSemanticBlueprint(cached.blueprint, {
@@ -1354,19 +1782,20 @@ ${osmData?.summaryText ? `OSM Geometry Context: ${osmData.summaryText}` : ''}`;
       let groundedText = '';
       const citations: GroundingCitation[] = [];
 
-      // Fetch real OSM administrative polygon + road/landuse/POI geometry in parallel with optional Maps grounding
-      const osmPromise = fetchRealOsmAdministrativeAndTerrain(placeHint, resolvedLat, resolvedLng);
+      // Fetch real OSM administrative polygon + road/landuse/POI/object geometry in parallel with optional Maps grounding
+      const osmPromise = fetchRealOsmAdministrativeAndTerrain(placeHint, resolvedLat, resolvedLng, {
+        overrideBbox: mode === 'interactive' ? validBounds : undefined,
+      });
 
-      // Use Google Maps grounding when needed
-      const shouldRunGrounding = mode === 'link' || cleanNearby.length === 0;
+      const shouldRunGrounding = mode === 'link' || (cleanNearby.length === 0 && detailedPlaces.length === 0);
       const groundingPromise = shouldRunGrounding
         ? (async () => {
             try {
-              const groundingPrompt = `Summarize the real-world administrative borders, main road arteries & traffic corridors, green zones (forests, farmland, rice paddies/sawah, parks), waterways, and key buildings (housing, markets, public facilities, places of worship) around: "${placeHint}"${
+              const groundingPrompt = `Summarize the real-world administrative borders, main road arteries & traffic corridors, green zones (forests, farmland, rice paddies/sawah, orchards, parks, sports fields), waterways & ponds, bridges/monuments, and key buildings (housing, markets, schools, clinics, mosques/churches/temples) around: "${placeHint}"${
                 resolvedLat !== undefined && resolvedLng !== undefined
                   ? ` (coordinates ${resolvedLat.toFixed(5)}, ${resolvedLng.toFixed(5)})`
                   : ''
-              }. Focus on non-boxy geographic shape and land-use distribution.`;
+              }. Focus on non-boxy geographic shape and real building/landmark distribution.`;
 
               const groundingConfig: Record<string, unknown> = {
                 tools: [{ googleMaps: {} }],
@@ -1413,13 +1842,29 @@ ${osmData?.summaryText ? `OSM Geometry Context: ${osmData.summaryText}` : ''}`;
       if (osmData?.centerLat !== undefined && resolvedLat === undefined) resolvedLat = osmData.centerLat;
       if (osmData?.centerLng !== undefined && resolvedLng === undefined) resolvedLng = osmData.centerLng;
 
-      // Structured 0..100 SemanticMapBlueprint synthesis (with automatic 429 retry + lite fallback)
+      // Project detailed Google Places directly into the same coordinate frame
+      const fallbackBox: [number, number, number, number] = validBounds ?? [
+        (resolvedLat ?? 0) - 0.012,
+        (resolvedLng ?? 0) - 0.012,
+        (resolvedLat ?? 0) + 0.012,
+        (resolvedLng ?? 0) + 0.012,
+      ];
+      const placeProjector = osmData?.projectPoint ?? makeBboxProjector(fallbackBox);
+      const placesBuildings: SemanticMapBuilding[] = [];
+      const placesObjects: SemanticMapObject[] = [];
+      detailedPlaces.forEach((dp, idx) => {
+        const mapped = convertDetailedPlaceToFeature(dp, placeProjector, idx);
+        if (mapped.building) placesBuildings.push(mapped.building);
+        if (mapped.object) placesObjects.push(mapped.object);
+      });
+
       const synthesisPrompt = `Convert this real-world administrative city/district/region into an authentic, organic 0..100 normalized pixel-map blueprint at 1:${safeScale} scale.
 CRITICAL RULES:
-1. NEVER make a plain square/boxy grid! Always provide an irregular outerBoundary polygon (12..30 vertices) tracing the real administrative city/kecamatan/kabupaten/island border, and set exteriorMode ('open_countryside' for inland cities/villages so players can freely explore beyond borders, or 'coast_and_mountains'/'island_ocean' for coastal cities).
-2. Classify green & rural land clearly using zones with kind: 'forest' (Hutan), 'farmland' (Ladang), 'rice_paddy' (Sawah), 'park' (Taman), plus distinct district zones ('housing_district', 'market_district', 'public_district', 'worship_district') and readable labels!
-3. Every road must have smooth curved waypoints AND trafficDensity ('high' for highways/arteries, 'medium' for main streets, 'low' for village lanes).
-4. Categorize EVERY building clearly with category: 'housing' (Perumahan), 'market' (Pasar/Warung/Niaga), 'public' (Balai/Sekolah/Klinik/Fasilitas Umum), 'worship' (Masjid/Gereja/Pura/Vihara), or 'industry' (Lumbung/Forge/Mill).
+1. NEVER make a plain square/boxy grid! Always provide an irregular outerBoundary polygon (12..36 vertices) tracing the real administrative city/kecamatan/desa/island border, and set exteriorMode ('open_countryside' for inland cities/villages so players can freely explore beyond borders, or 'coast_and_mountains'/'island_ocean' for coastal cities).
+2. Classify green, sports, and water land clearly using zones with kind: 'forest' (Hutan), 'farmland' (Ladang), 'rice_paddy' (Sawah), 'orchard' (Kebun Buah), 'sports_field' (Lapangan Bola), 'park' (Taman), 'pond' (Kolam/Embung), 'water' (Sungai/Danau), plus distinct district zones ('housing_district', 'market_district', 'public_district', 'worship_district') and readable labels!
+3. Every road must have smooth curved waypoints, optional road name, AND trafficDensity ('high' for highways/arteries, 'medium' for main streets, 'low' for village lanes).
+4. Categorize EVERY building clearly with category: 'housing' (Perumahan), 'market' (Pasar/Warung/Niaga), 'public' (Balai/Sekolah/Klinik/Fasilitas Umum), 'worship' (Masjid/Gereja/Pura/Vihara), or 'industry' (Lumbung/Gudang/Mill).
+5. Populate objects[] for bridges ('bridge'), ponds ('pond'), sports fields ('sports_field'), monuments ('monument'), rice huts ('rice_hut'), orchard groves ('orchard'), piers ('pier'), market stalls ('market_stall').
 
 Target Location: ${osmData?.resolvedName || placeHint || 'Real World Region'}
 ${resolvedLat !== undefined && resolvedLng !== undefined ? `Coordinates: ${resolvedLat.toFixed(5)}, ${resolvedLng.toFixed(5)}` : ''}
@@ -1436,24 +1881,35 @@ ${groundedText ? `\nGrounded Geographic Context:\n${groundedText}` : ''}`;
       });
 
       const parsedBp = safeParseJsonObject<Partial<SemanticMapBlueprint>>(blueprintRes.text);
-      const blueprint = sanitizeBlueprint(parsedBp, osmData?.resolvedName || placeHint || 'Real World Region');
+      const blueprint = sanitizeBlueprint(
+        parsedBp,
+        osmData?.resolvedName || placeHint || 'Real World Region',
+        'vision'
+      );
+      blueprint.sourceMode = mode === 'interactive' ? 'interactive' : 'link';
 
-      // Anchor authentic OSM administrative boundary, real roads, real land-use zones & POIs when captured
+      // Anchor authentic OSM administrative boundary, real roads, real land-use zones, Google Places POIs & outdoor objects
       if (osmData) {
         if (osmData.outerBoundary && osmData.outerBoundary.length >= 6) {
           blueprint.outerBoundary = osmData.outerBoundary;
           if (!blueprint.exteriorMode) blueprint.exteriorMode = 'open_countryside';
         }
-        if (osmData.roads.length >= 3) {
-          blueprint.roads = [...osmData.roads.slice(0, 18), ...blueprint.roads.slice(0, 6)];
+        if (osmData.roads.length >= 2) {
+          blueprint.roads = [...osmData.roads.slice(0, 32), ...blueprint.roads.slice(0, 8)].slice(0, 44);
         }
         if (osmData.zones.length > 0) {
-          blueprint.zones = [...osmData.zones.slice(0, 12), ...blueprint.zones.slice(0, 10)];
-        }
-        if (osmData.buildings.length > 0) {
-          blueprint.buildings = [...osmData.buildings.slice(0, 12), ...blueprint.buildings.slice(0, 14)];
+          blueprint.zones = [...osmData.zones.slice(0, 22), ...blueprint.zones.slice(0, 10)].slice(0, 32);
         }
       }
+
+      blueprint.buildings = mergeDeduplicatedBuildings(
+        [placesBuildings, osmData?.buildings ?? [], blueprint.buildings],
+        60
+      );
+      blueprint.objects = mergeDeduplicatedObjects(
+        [placesObjects, osmData?.objects ?? [], blueprint.objects ?? []],
+        34
+      );
 
       const trimmedCitations = citations.slice(0, 8);
       setCachedBlueprint(cacheKey, {

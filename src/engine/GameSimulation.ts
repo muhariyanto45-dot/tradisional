@@ -107,6 +107,8 @@ export class GameSimulation {
   public cameraY = 0;
   public zoom = 1.95;
   private manualCameraLock = false;
+  private highlightedFeature: { x: number; y: number; w?: number; h?: number; name: string } | null = null;
+  private highlightTimer = 0;
 
   private isPointerDown = false;
   private isPanning = false;
@@ -495,6 +497,8 @@ export class GameSimulation {
     this.world = newWorld;
     this.renderer.invalidateAll();
     this.manualCameraLock = false;
+    this.highlightedFeature = null;
+    this.highlightTimer = 0;
     this.zoom = newWorld.scaleRatio <= 4 ? 1.95 : newWorld.scaleRatio <= 12 ? 1.65 : 1.35;
     if (resetEntities) {
       this.hero = this.createHero(newWorld);
@@ -522,6 +526,13 @@ export class GameSimulation {
 
   public setShowZoneLabels(show: boolean): void {
     this.showZoneLabels = show;
+  }
+
+  public setHighlightedFeature(
+    feature: { x: number; y: number; w?: number; h?: number; name: string } | null
+  ): void {
+    this.highlightedFeature = feature;
+    this.highlightTimer = feature ? 4.5 : 0;
   }
 
   public getViewportTileBounds(): { minX: number; minY: number; w: number; h: number } {
@@ -774,6 +785,12 @@ export class GameSimulation {
     this.elapsed += dt;
     if (this.lightningFlash > 0) {
       this.lightningFlash = Math.max(0, this.lightningFlash - dt * 2.8);
+    }
+    if (this.highlightTimer > 0) {
+      this.highlightTimer = Math.max(0, this.highlightTimer - dt);
+      if (this.highlightTimer === 0) {
+        this.highlightedFeature = null;
+      }
     }
 
     if (this.hitstopTimer > 0) {
@@ -2070,6 +2087,7 @@ export class GameSimulation {
       pendingBuild: pendingBuildPreview,
       sandboxBrush: this.sandboxBrush,
       showZoneLabels: this.showZoneLabels,
+      highlightedFeature: this.highlightedFeature,
     });
     this.ctx.restore();
   }

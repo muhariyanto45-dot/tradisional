@@ -2,11 +2,15 @@ import {
   BiomeType,
   BuildingStyle,
   inferBuildingCategory,
+  PropType,
   SemanticMapBlueprint,
+  SemanticObjectKind,
   TileType,
   WorldBuilding,
   WorldData,
+  WorldFeatureEntry,
   WorldProp,
+  WorldRecognitionSummary,
   WorldTrafficRoute,
   WorldZoneLabel,
 } from '../types/game';
@@ -399,8 +403,15 @@ export function rasterizeSemanticBlueprint(
       if (zone.kind === 'water') {
         tiles[idx] = edgeDist <= 1.8 ? TileType.WATER_SHALLOW : TileType.WATER_DEEP;
         elevation[idx] = 0;
+      } else if (zone.kind === 'pond') {
+        tiles[idx] = edgeDist <= 1.2 ? TileType.WATER_SHALLOW : TileType.WATER_DEEP;
+        elevation[idx] = 0;
       } else if (zone.kind === 'park') {
         tiles[idx] = TileType.PARK_GRASS;
+      } else if (zone.kind === 'orchard') {
+        tiles[idx] = TileType.PARK_GRASS;
+      } else if (zone.kind === 'sports_field') {
+        tiles[idx] = edgeDist <= 1.15 ? TileType.PLAZA : TileType.PARK_GRASS;
       } else if (zone.kind === 'forest') {
         tiles[idx] = TileType.FOREST_FLOOR;
       } else if (zone.kind === 'farmland') {
@@ -435,6 +446,10 @@ export function rasterizeSemanticBlueprint(
         farmland: 'farmland',
         rice_paddy: 'rice_paddy',
         park: 'park',
+        orchard: 'orchard',
+        sports_field: 'sports',
+        pond: 'water',
+        water: zone.label ? 'water' : undefined,
         housing_district: 'housing',
         market_district: 'market',
         public_district: 'public',
@@ -448,6 +463,9 @@ export function rasterizeSemanticBlueprint(
         farmland: 'Ladang Tani',
         rice_paddy: 'Area Sawah',
         park: 'Taman Hijau',
+        orchard: 'Kebun Buah',
+        sports: 'Lapangan Olahraga',
+        water: zone.kind === 'pond' ? 'Kolam / Embung' : 'Perairan / Sungai',
         housing: 'Perumahan',
         market: 'Kawasan Pasar',
         public: 'Fasilitas Umum',
@@ -734,22 +752,21 @@ export function rasterizeSemanticBlueprint(
         trafficDensity:
           road.trafficDensity ||
           (road.kind === 'highway' ? 'high' : road.kind === 'street' ? 'medium' : 'low'),
+        name: road.name,
         points: sampled,
       });
     }
   }
 
-  // Helper to check overlap with water/roads/exterior
+  // Helper to check overlap with water/roads/exterior + spiral nudging so real buildings don't silently drop
   const occupied = new Uint8Array(width * height);
   const buildings: WorldBuilding[] = [];
+  const buildingSources = new Map<string, WorldFeatureEntry['source']>();
 
-  for (let i = 0; i < (bp.buildings || []).length; i++) {
-    const sb = bp.buildings[i];
-    const { bx, by, bw, bh } = plannedBuildings[i];
-
-    let blocked = false;
-    for (let y = by; y < by + bh && !blocked; y++) {
-      for (let x = bx; x < bx + bw; x++) {
+  const canPlaceFootprint = (cx: number, cy: number, cw: number, ch: number): boolean => {
+    if (cx < 2 || cy < 2 || cx + cw > width - 2 || cy + ch > height - 2) return false;
+    for (let y = cy; y < cy + ch; y++) {
+      for (let x = cx; x < cx + cw; x++) {
         const idx = y * width + x;
         const t = tiles[idx];
         if (
@@ -761,13 +778,54 @@ export function rasterizeSemanticBlueprint(
           t === TileType.ROAD_ASPHALT ||
           t === TileType.ROAD_COBBLE
         ) {
-          blocked = true;
-          break;
+          return false;
         }
       }
     }
-    if (blocked) continue;
+    return true;
+  };
 
+  const findNearestBuildingSlot = (
+    targetX: number,
+    targetY: number,
+    initW: number,
+    initH: number
+  ): { bx: number; by: number; bw: number; bh: number } | null => {
+    const sizeCandidates: Array<[number, number]> = [[initW, initH]];
+    if (initW > 2 || initH > 2) {
+      sizeCandidates.push([Math.max(2, initW - 1), Math.max(2, initH - 1)]);
+    }
+    for (const [cw, ch] of sizeCandidates) {
+      const maxR = cw === initW ? 6 : 4;
+      for (let r = 0; r <= maxR; r++) {
+        if (r === 0) {
+          if (canPlaceFootprint(targetX, targetY, cw, ch)) {
+            return { bx: targetX, by: targetY, bw: cw, bh: ch };
+          }
+          continue;
+        }
+        for (let dy = -r; dy <= r; dy++) {
+          for (let dx = -r; dx <= r; dx++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+            const cx = targetX + dx;
+            const cy = targetY + dy;
+            if (canPlaceFootprint(cx, cy, cw, ch)) {
+              return { bx: cx, by: cy, bw: cw, bh: ch };
+            }
+          }
+        }
+      }
+    }
+    return null;
+  };
+
+  for (let i = 0; i < (bp.buildings || []).length; i++) {
+    const sb = bp.buildings[i];
+    const planned = plannedBuildings[i];
+    const slot = findNearestBuildingSlot(planned.bx, planned.by, planned.bw, planned.bh);
+    if (!slot) continue;
+
+    const { bx, by, bw, bh } = slot;
     for (let y = by; y < by + bh; y++) {
       for (let x = bx; x < bx + bw; x++) {
         occupied[y * width + x] = 1;
@@ -787,8 +845,10 @@ export function rasterizeSemanticBlueprint(
 
     const palette = STYLE_PALETTE[sb.style] || STYLE_PALETTE.commercial;
     const category = inferBuildingCategory({ category: sb.category, style: sb.style, name: sb.label });
+    const bId = `bld_${i}_${bx}_${by}`;
+    if (sb.source) buildingSources.set(bId, sb.source);
     buildings.push({
-      id: `bld_${i}_${bx}_${by}`,
+      id: bId,
       x: bx,
       y: by,
       w: bw,
@@ -1090,6 +1150,145 @@ export function rasterizeSemanticBlueprint(
     }
   }
 
+  // 5b. Place explicit real-world non-building objects & landmarks from bp.objects[]
+  const placedObjects: Array<{
+    id: string;
+    name: string;
+    kind: SemanticObjectKind;
+    x: number;
+    y: number;
+    source?: WorldFeatureEntry['source'];
+  }> = [];
+
+  const objectKindToProp: Record<SemanticObjectKind, PropType> = {
+    bridge: 'bridge_deck',
+    pond: 'pond_basin',
+    sports_field: 'sports_field',
+    monument: 'monument',
+    rice_hut: 'rice_hut',
+    orchard: 'orchard_tree',
+    pier: 'pier_dock',
+    market_stall: 'market_stall',
+    fountain: 'fountain',
+    park_bench: 'bench',
+  };
+
+  const objectDefaultName: Record<SemanticObjectKind, string> = {
+    bridge: 'Jembatan',
+    pond: 'Kolam / Embung',
+    sports_field: 'Lapangan Olahraga',
+    monument: 'Tugu / Monumen',
+    rice_hut: 'Gubuk Sawah',
+    orchard: 'Kebun Buah',
+    pier: 'Dermaga',
+    market_stall: 'Lapak Pasar',
+    fountain: 'Air Mancur',
+    park_bench: 'Bangku Taman',
+  };
+
+  for (let oIdx = 0; oIdx < (bp.objects || []).length; oIdx++) {
+    const obj = bp.objects![oIdx];
+    const baseTx = Math.round(clamp((obj.x / 100) * (width - 1), 3, width - 4));
+    const baseTy = Math.round(clamp((obj.y / 100) * (height - 1), 3, height - 4));
+    const allowWater = obj.kind === 'bridge' || obj.kind === 'pier' || obj.kind === 'pond';
+
+    let chosenX = -1;
+    let chosenY = -1;
+    spiralObj: for (let r = 0; r <= 4; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (r > 0 && Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          const tx = baseTx + dx;
+          const ty = baseTy + dy;
+          if (tx < 2 || ty < 2 || tx >= width - 2 || ty >= height - 2) continue;
+          const idx = ty * width + tx;
+          if (occupied[idx] || exteriorMask[idx]) continue;
+          const t = tiles[idx];
+          if (!allowWater && (t === TileType.WATER_DEEP || t === TileType.WATER_SHALLOW || t === TileType.CLIFF)) {
+            continue;
+          }
+          chosenX = tx;
+          chosenY = ty;
+          break spiralObj;
+        }
+      }
+    }
+
+    if (chosenX === -1) continue;
+    const idx = chosenY * width + chosenX;
+    occupied[idx] = 1;
+
+    if (obj.kind === 'pond') {
+      stampSmoothDisc(chosenX + 0.5, chosenY + 0.5, 1.8, (px, py) => {
+        if (px >= 1 && py >= 1 && px < width - 1 && py < height - 1 && !occupied[py * width + px]) {
+          tiles[py * width + px] = TileType.WATER_SHALLOW;
+        }
+      });
+    } else if (obj.kind === 'bridge') {
+      for (let dx = -1; dx <= 1; dx++) {
+        const bx = clamp(chosenX + dx, 1, width - 2);
+        tiles[chosenY * width + bx] = TileType.ROAD_COBBLE;
+      }
+    } else if (obj.kind === 'sports_field') {
+      stampSmoothDisc(chosenX + 0.5, chosenY + 0.5, 2.2, (px, py) => {
+        if (px >= 1 && py >= 1 && px < width - 1 && py < height - 1 && !occupied[py * width + px]) {
+          tiles[py * width + px] = TileType.PARK_GRASS;
+        }
+      });
+    }
+
+    const propType = objectKindToProp[obj.kind] || 'monument';
+    const propId = `obj_${oIdx}_${chosenX}_${chosenY}`;
+    props.push({
+      id: propId,
+      x: chosenX,
+      y: chosenY,
+      type: propType,
+      hp: 80,
+      maxHp: 80,
+      resourceYield: obj.kind === 'orchard' ? { food: 4, wood: 2 } : { stone: 3 },
+    });
+
+    placedObjects.push({
+      id: propId,
+      name: (obj.label || objectDefaultName[obj.kind] || 'Objek Peta').slice(0, 44),
+      kind: obj.kind,
+      x: chosenX,
+      y: chosenY,
+      source: obj.source,
+    });
+  }
+
+  // Auto-accentuate rice paddy & orchard zones with scenic rice_huts / orchard_trees if sparse
+  for (let zi = 0; zi < zoneLabels.length; zi++) {
+    const zl = zoneLabels[zi];
+    if (zl.kind !== 'rice_paddy' && zl.kind !== 'orchard') continue;
+    const tx = clamp(zl.x + 1, 2, width - 3);
+    const ty = clamp(zl.y + 1, 2, height - 3);
+    const idx = ty * width + tx;
+    if (!occupied[idx] && !exteriorMask[idx] && tiles[idx] !== TileType.WATER_DEEP) {
+      occupied[idx] = 1;
+      const objKind: SemanticObjectKind = zl.kind === 'rice_paddy' ? 'rice_hut' : 'orchard';
+      const propId = `zone_obj_${zi}_${tx}_${ty}`;
+      props.push({
+        id: propId,
+        x: tx,
+        y: ty,
+        type: objKind === 'rice_hut' ? 'rice_hut' : 'orchard_tree',
+        hp: 65,
+        maxHp: 65,
+        resourceYield: { food: 3, wood: 2 },
+      });
+      placedObjects.push({
+        id: propId,
+        name: objKind === 'rice_hut' ? `Gubuk ${zl.name}` : `Pohon ${zl.name}`,
+        kind: objKind,
+        x: tx,
+        y: ty,
+      });
+    }
+  }
+
   // 6. Pick clean walkable spawn near spawnHint (e.g. Shibuya-ku) or center
   let spawnX = bp.spawnHint ? Math.round((bp.spawnHint.x / 100) * (width - 1)) : Math.floor(width / 2);
   let spawnY = bp.spawnHint ? Math.round((bp.spawnHint.y / 100) * (height - 1)) : Math.floor(height / 2);
@@ -1128,6 +1327,86 @@ export function rasterizeSemanticBlueprint(
     });
   }
 
+  // 7. Build complete WorldRecognitionSummary manifest for Pre-Build Review & Map Object Inspector
+  const featureEntries: WorldFeatureEntry[] = [];
+  for (const b of buildings) {
+    featureEntries.push({
+      id: b.id,
+      group: 'building',
+      category: b.category || 'housing',
+      name: b.name,
+      x: Math.round(b.x + b.w * 0.5),
+      y: Math.round(b.y + b.h * 0.5),
+      w: b.w,
+      h: b.h,
+      source: buildingSources.get(b.id),
+    });
+  }
+  zoneLabels.forEach((zl, idx) => {
+    featureEntries.push({
+      id: `zone_${idx}_${zl.x}_${zl.y}`,
+      group: 'zone',
+      category: zl.kind,
+      name: zl.name,
+      x: zl.x,
+      y: zl.y,
+    });
+  });
+  trafficRoutes.forEach((rt, idx) => {
+    if (rt.points.length === 0) return;
+    const mid = rt.points[Math.floor(rt.points.length / 2)];
+    const fallbackRoadName =
+      rt.kind === 'highway'
+        ? `Jalan Utama ${idx + 1}`
+        : rt.kind === 'bridge'
+        ? `Jembatan ${idx + 1}`
+        : rt.kind === 'street'
+        ? `Jalan Lingkungan ${idx + 1}`
+        : `Gang / Setapak ${idx + 1}`;
+    featureEntries.push({
+      id: `road_${idx}`,
+      group: 'road',
+      category: rt.kind,
+      name: rt.name || fallbackRoadName,
+      x: Math.round(mid.x),
+      y: Math.round(mid.y),
+    });
+  });
+  for (const po of placedObjects) {
+    featureEntries.push({
+      id: po.id,
+      group: 'object',
+      category: po.kind,
+      name: po.name,
+      x: po.x,
+      y: po.y,
+      source: po.source,
+    });
+  }
+
+  const counts = {
+    buildingsTotal: buildings.length,
+    housing: buildings.filter((b) => b.category === 'housing').length,
+    market: buildings.filter((b) => b.category === 'market').length,
+    public: buildings.filter((b) => b.category === 'public').length,
+    worship: buildings.filter((b) => b.category === 'worship').length,
+    industry: buildings.filter((b) => b.category === 'industry').length,
+    greenZones: zoneLabels.filter((z) =>
+      ['forest', 'farmland', 'rice_paddy', 'park', 'orchard', 'sports'].includes(z.kind)
+    ).length,
+    waterZones: zoneLabels.filter((z) => z.kind === 'water').length,
+    roads: trafficRoutes.length,
+    objects: placedObjects.length,
+  };
+
+  const recognition: WorldRecognitionSummary = {
+    sourceMode: bp.sourceMode || 'preset',
+    hasBoundary: Boolean(administrativeBoundary && administrativeBoundary.length >= 3),
+    boundaryVertices: administrativeBoundary?.length ?? 0,
+    counts,
+    features: featureEntries,
+  };
+
   return {
     id: options.id,
     name: bp.name || 'Converted Real World',
@@ -1150,5 +1429,6 @@ export function rasterizeSemanticBlueprint(
     administrativeBoundary,
     trafficRoutes,
     zoneLabels,
+    recognition,
   };
 }

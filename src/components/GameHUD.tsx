@@ -12,6 +12,7 @@ import {
   MapPin,
   Pause,
   Pickaxe,
+  ScanSearch,
   Shield,
   Snowflake,
   Sun,
@@ -50,9 +51,11 @@ interface GameHUDProps {
   roomCode: string | null;
   remotePlayerCount: number;
   activeDrawer: 'craft' | 'build' | null;
+  inspectorOpen: boolean;
   toastMessage: string | null;
   onChangeMode: (mode: PlayMode) => void;
   onToggleDrawer: (drawer: 'craft' | 'build') => void;
+  onToggleInspector: () => void;
   onToggleMute: () => void;
   onCycleWeather: () => void;
   onCycleSeason: () => void;
@@ -119,9 +122,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   roomCode,
   remotePlayerCount,
   activeDrawer,
+  inspectorOpen,
   toastMessage,
   onChangeMode,
   onToggleDrawer,
+  onToggleInspector,
   onToggleMute,
   onCycleWeather,
   onCycleSeason,
@@ -233,6 +238,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               >
                 <Globe className="w-3.5 h-3.5" />
                 Map
+              </button>
+              <button
+                type="button"
+                onClick={onToggleInspector}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  inspectorOpen
+                    ? 'bg-sky-500 text-slate-950'
+                    : 'bg-slate-800 hover:bg-slate-700 text-sky-300'
+                }`}
+                title="Inspect all detected buildings, zones, roads & objects on this map"
+              >
+                <ScanSearch className="w-3.5 h-3.5" />
+                Inspect
               </button>
               <button
                 type="button"
@@ -380,7 +398,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         units={units}
         viewport={viewport}
         showZoneLabels={showZoneLabels}
-        hidden={activeDrawer !== null}
+        hidden={activeDrawer !== null || inspectorOpen}
         onPanToTile={onPanToTile}
         onRecenterHero={onRecenterHero}
         onToggleZoneLabels={onToggleZoneLabels}

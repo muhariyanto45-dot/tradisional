@@ -181,6 +181,7 @@ export interface RenderInputState {
   pendingBuild: { w: number; h: number; valid: boolean; label: string } | null;
   sandboxBrush: SandboxBrush | null;
   showZoneLabels?: boolean;
+  highlightedFeature?: { x: number; y: number; w?: number; h?: number; name: string } | null;
 }
 
 const CATEGORY_BADGE: Record<BuildingCategory, { color: string; tag: string }> = {
@@ -196,6 +197,9 @@ const ZONE_BADGE_COLOR: Record<WorldZoneLabel['kind'], string> = {
   farmland: '#FBBF24',
   rice_paddy: '#34D399',
   park: '#A3E635',
+  orchard: '#FB923C',
+  sports: '#2DD4BF',
+  water: '#38BDF8',
   housing: '#FDBA74',
   market: '#FDA4AF',
   public: '#7DD3FC',
@@ -2182,6 +2186,57 @@ export class PixelRenderer {
       ctx.strokeRect(rx, ry, rw, rh);
     }
 
+    // 6b. Map Object Inspector Focus Reticle
+    if (state.highlightedFeature) {
+      const hf = state.highlightedFeature;
+      const bw = Math.max(2, hf.w ?? 2) * TILE_SIZE;
+      const bh = Math.max(2, hf.h ?? 2) * TILE_SIZE;
+      const cx = (hf.x + 0.5) * TILE_SIZE;
+      const cy = (hf.y + 0.5) * TILE_SIZE;
+      const pulse = 1 + Math.sin(elapsed * 6.5) * 0.14;
+      const rx = cx - (bw * pulse) * 0.5;
+      const ry = cy - (bh * pulse) * 0.5;
+      const rw = bw * pulse;
+      const rh = bh * pulse;
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.strokeStyle = '#38BDF8';
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(rx, ry, rw, rh);
+
+      // Corner ticks
+      const tick = 8;
+      ctx.strokeStyle = '#FACC15';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(rx - 3, ry + tick);
+      ctx.lineTo(rx - 3, ry - 3);
+      ctx.lineTo(rx + tick, ry - 3);
+      ctx.moveTo(rx + rw - tick, ry - 3);
+      ctx.lineTo(rx + rw + 3, ry - 3);
+      ctx.lineTo(rx + rw + 3, ry + tick);
+      ctx.moveTo(rx - 3, ry + rh - tick);
+      ctx.lineTo(rx - 3, ry + rh + 3);
+      ctx.lineTo(rx + tick, ry + rh + 3);
+      ctx.moveTo(rx + rw - tick, ry + rh + 3);
+      ctx.lineTo(rx + rw + 3, ry + rh + 3);
+      ctx.lineTo(rx + rw + 3, ry + rh - tick);
+      ctx.stroke();
+
+      ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
+      const tw = ctx.measureText(hf.name).width;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+      ctx.fillRect(cx - tw / 2 - 10, ry - 26, tw + 20, 20);
+      ctx.strokeStyle = '#38BDF8';
+      ctx.lineWidth = 1.25;
+      ctx.strokeRect(cx - tw / 2 - 9.5, ry - 25.5, tw + 19, 19);
+      ctx.fillStyle = '#F8FAFC';
+      ctx.fillText(hf.name, cx - tw / 2, ry - 12);
+      ctx.restore();
+    }
+
     // 7. HD-2D Point-Light Glows (night/dusk/fog/storm)
     const darkness = this.computeDarkness(world.timeOfDay, world.weather);
     if (darkness > 0.05) {
@@ -2868,6 +2923,28 @@ export class PixelRenderer {
         this.drawSpriteScaled(ctx, sheetBush, cx, cy + 10, 26, seed % 2 === 1, swayTilt);
         return;
       }
+    }
+
+    if (
+      p.type === 'bridge_deck' ||
+      p.type === 'pond_basin' ||
+      p.type === 'sports_field' ||
+      p.type === 'pier_dock'
+    ) {
+      const sprite = this.atlas.getPropSprite(p.type, 0);
+      ctx.drawImage(sprite, Math.round(cx - sprite.width / 2), Math.round(cy - sprite.height / 2));
+      return;
+    }
+
+    if (p.type === 'monument' || p.type === 'rice_hut' || p.type === 'orchard_tree') {
+      ctx.fillStyle = 'rgba(42, 31, 25, 0.25)';
+      ctx.beginPath();
+      ctx.ellipse(cx + 1, cy + 9, 13, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      const sprite = this.atlas.getPropSprite(p.type, 0);
+      const sway = p.type === 'orchard_tree' ? Math.sin(elapsed * 1.7 + p.x) * 0.5 : 0;
+      ctx.drawImage(sprite, Math.round(cx - sprite.width / 2 + sway), Math.round(cy - sprite.height + 12));
+      return;
     }
 
     // fence, barrel, crate, bench, rock, iron_ore, crystal_node, or fallback bush
