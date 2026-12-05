@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import { Play, RotateCcw } from 'lucide-react';
+import { AssetLibraryModal } from './components/AssetLibraryModal';
 import { BuildDrawer } from './components/BuildDrawer';
 import { CraftingDrawer } from './components/CraftingDrawer';
 import { GameHUD } from './components/GameHUD';
@@ -12,10 +13,17 @@ import { buildPresetWorld } from './data/presets';
 import { audioSynth } from './engine/AudioSynth';
 import { GameSimulation } from './engine/GameSimulation';
 import { subscribeToAuth } from './services/firebaseService';
+import {
+  addCustomAsset,
+  deleteCustomAsset,
+  loadCustomAssets,
+  subscribeCustomAssets,
+} from './services/customAssetService';
 import { saveWorldLocally } from './services/localSaveService';
 import { ChatMessage, multiplayerClient } from './services/multiplayerClient';
 import {
   CraftingRecipe,
+  CustomAssetItem,
   GameScreenState,
   HudSnapshot,
   PlayMode,
@@ -49,6 +57,7 @@ const INITIAL_HUD: HudSnapshot = {
   selectedUnitCount: 0,
   enemyCount: 8,
   buildingCount: 0,
+  npcCount: 0,
   equipment: {
     weapon: 'Surveyor Dagger',
     tool: 'Standard Pickaxe',
@@ -64,14 +73,16 @@ export default function App() {
   const [currentWorld, setCurrentWorld] = useState<WorldData>(() => buildPresetWorld('village_square', 2));
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [playMode, setPlayMode] = useState<PlayMode>('rpg');
+  const [showZoneLabels, setShowZoneLabels] = useState(true);
+  const [customAssets, setCustomAssets] = useState<CustomAssetItem[]>([]);
   const [activeDrawer, setActiveDrawer] = useState<'craft' | 'build' | null>(null);
   const [pendingBuild, setPendingBuild] = useState<RtsStructureBlueprint | null>(null);
   const [sandboxBrush, setSandboxBrush] = useState<SandboxBrush>({
     category: 'terrain',
     tileType: 4,
-    elevationDelta: 1,
     propType: 'tree_oak',
     buildingStyle: 'house',
+    buildingCategory: 'housing',
     buildingW: 3,
     buildingH: 3,
     buildingHeight: 2,
@@ -82,6 +93,7 @@ export default function App() {
   });
 
   const [converterOpen, setConverterOpen] = useState(false);
+  const [assetLibraryOpen, setAssetLibraryOpen] = useState(false);
   const [multiplayerOpen, setMultiplayerOpen] = useState(false);
   const [muted, setMuted] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -109,14 +121,20 @@ export default function App() {
     return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
   }, []);
 
-  // Subscribe to Firebase Auth
+  // Subscribe to Firebase Auth & initialize Custom Assets from IndexedDB
   useEffect(() => {
-    return subscribeToAuth((user) => {
+    void loadCustomAssets();
+    const unsubAssets = subscribeCustomAssets(setCustomAssets);
+    const unsubAuth = subscribeToAuth((user) => {
       setAuthUser(user);
       if (user?.displayName && simRef.current) {
         simRef.current.setHeroName(user.displayName);
       }
     });
+    return () => {
+      unsubAssets();
+      unsubAuth();
+    };
   }, []);
 
   // Subscribe to WebSocket multiplayer events
@@ -213,7 +231,8 @@ export default function App() {
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
 
       if (e.code === 'Escape') {
-        if (converterOpen) setConverterOpen(false);
+        if (assetLibraryOpen) setAssetLibraryOpen(false);
+        else if (converterOpen) setConverterOpen(false);
         else if (multiplayerOpen) setMultiplayerOpen(false);
         else if (activeDrawer) setActiveDrawer(null);
         else setScreen((s) => (s === 'PLAYING' ? 'PAUSED' : 'PLAYING'));
@@ -232,7 +251,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [screen, converterOpen, multiplayerOpen, activeDrawer]);
+  }, [screen, assetLibraryOpen, converterOpen, multiplayerOpen, activeDrawer]);
 
   const handleWorldReady = (world: WorldData) => {
     setCurrentWorld(world);
@@ -336,6 +355,11 @@ export default function App() {
 
           <GameHUD
             hud={hud}
+            world={simRef.current?.world || currentWorld}
+            npcs={simRef.current?.npcs || []}
+            units={simRef.current?.units || []}
+            viewport={simRef.current?.getViewportTileBounds()}
+            showZoneLabels={showZoneLabels}
             worldName={currentWorld.name}
             originLabel={currentWorld.originLabel}
             scaleRatio={currentWorld.scaleRatio}
@@ -356,8 +380,18 @@ export default function App() {
             onCycleWeather={handleCycleWeather}
             onCycleSeason={handleCycleSeason}
             onOpenConverter={() => setConverterOpen(true)}
+            onOpenAssetLibrary={() => setAssetLibraryOpen(true)}
             onOpenMultiplayer={() => setMultiplayerOpen(true)}
             onPause={() => setScreen('PAUSED')}
+            onPanToTile={(tx, ty) => simRef.current?.panToTile(tx, ty)}
+            onRecenterHero={() => simRef.current?.recenterOnHero()}
+            onToggleZoneLabels={() => {
+              setShowZoneLabels((prev) => {
+                const next = !prev;
+                simRef.current?.setShowZoneLabels(next);
+                return next;
+              });
+            }}
           />
 
           <CraftingDrawer
@@ -384,11 +418,21 @@ export default function App() {
             season={hud.season}
             timeOfDay={hud.timeOfDay}
             scaleRatio={currentWorld.scaleRatio}
+            customAssets={customAssets}
+            onAddCustomAsset={(item, canvas, characterRows) => {
+              void addCustomAsset(item, canvas, characterRows);
+              showToast(`Asset "${item.name}" ditambahkan! Klik peta untuk menempatkan.`);
+            }}
+            onDeleteCustomAsset={(id) => {
+              void deleteCustomAsset(id);
+              showToast('Asset kustom dihapus.');
+            }}
             onUpdateBrush={handleUpdateBrush}
             onSetWeather={(w) => simRef.current?.setWeather(w, true)}
             onSetSeason={(s) => simRef.current?.setSeason(s, true)}
             onSetTimeOfDay={(h) => simRef.current?.setTimeOfDay(h, true)}
             onChangeScale={handleChangeScale}
+            onOpenAssetLibrary={() => setAssetLibraryOpen(true)}
           />
 
           {/* Pause Modal */}
@@ -457,6 +501,29 @@ export default function App() {
         isOpen={converterOpen}
         onClose={() => setConverterOpen(false)}
         onWorldReady={handleWorldReady}
+      />
+
+      {/* Full-Screen Expandable Asset & Character Action Catalog */}
+      <AssetLibraryModal
+        isOpen={assetLibraryOpen}
+        onClose={() => setAssetLibraryOpen(false)}
+        customAssets={customAssets}
+        onAddCustomAsset={(item, canvas, characterRows) => {
+          void addCustomAsset(item, canvas, characterRows);
+          showToast(`Asset "${item.name}" ditambahkan!`);
+        }}
+        onDeleteCustomAsset={(id) => {
+          void deleteCustomAsset(id);
+          showToast('Asset kustom dihapus.');
+        }}
+        onSelectBrushAndClose={(patch, toastMsg) => {
+          setPlayMode('sandbox');
+          simRef.current?.setPlayMode('sandbox');
+          handleUpdateBrush(patch);
+          setAssetLibraryOpen(false);
+          if (toastMsg) showToast(toastMsg);
+        }}
+        onTrainUnit={handleTrainUnit}
       />
 
       {/* Multiplayer & Cloud/Local Persistence Modal */}

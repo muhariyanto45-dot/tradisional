@@ -7,6 +7,7 @@ import {
   Flower2,
   Globe,
   Hammer,
+  Layers,
   Leaf,
   MapPin,
   Pause,
@@ -21,10 +22,25 @@ import {
   Wind,
   Wrench,
 } from 'lucide-react';
-import { GroundingCitation, HudSnapshot, PlayMode, SeasonType, WeatherCondition } from '../types/game';
+import {
+  AmbientNpc,
+  GroundingCitation,
+  HudSnapshot,
+  PlayMode,
+  RtsUnit,
+  SeasonType,
+  WeatherCondition,
+  WorldData,
+} from '../types/game';
+import { MinimapPanel } from './MinimapPanel';
 
 interface GameHUDProps {
   hud: HudSnapshot;
+  world: WorldData;
+  npcs: AmbientNpc[];
+  units: RtsUnit[];
+  viewport?: { minX: number; minY: number; w: number; h: number };
+  showZoneLabels: boolean;
   worldName: string;
   originLabel: string;
   scaleRatio: number;
@@ -41,8 +57,12 @@ interface GameHUDProps {
   onCycleWeather: () => void;
   onCycleSeason: () => void;
   onOpenConverter: () => void;
+  onOpenAssetLibrary: () => void;
   onOpenMultiplayer: () => void;
   onPause: () => void;
+  onPanToTile: (tx: number, ty: number) => void;
+  onRecenterHero: () => void;
+  onToggleZoneLabels: () => void;
 }
 
 function WeatherBadgeIcon({ weather }: { weather: WeatherCondition }) {
@@ -85,6 +105,11 @@ function formatClock(hourFloat: number): string {
 
 export const GameHUD: React.FC<GameHUDProps> = ({
   hud,
+  world,
+  npcs,
+  units,
+  viewport,
+  showZoneLabels,
   worldName,
   originLabel,
   scaleRatio,
@@ -101,8 +126,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onCycleWeather,
   onCycleSeason,
   onOpenConverter,
+  onOpenAssetLibrary,
   onOpenMultiplayer,
   onPause,
+  onPanToTile,
+  onRecenterHero,
+  onToggleZoneLabels,
 }) => {
   const hpPct = Math.max(0, Math.min(100, (hud.hp / Math.max(1, hud.maxHp)) * 100));
   const stamPct = Math.max(0, Math.min(100, (hud.stamina / Math.max(1, hud.maxStamina)) * 100));
@@ -204,6 +233,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               >
                 <Globe className="w-3.5 h-3.5" />
                 Map
+              </button>
+              <button
+                type="button"
+                onClick={onOpenAssetLibrary}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-indigo-300 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                Assets
               </button>
               <button
                 type="button"
@@ -334,6 +371,20 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </button>
         </div>
       </div>
+
+      <MinimapPanel
+        world={world}
+        heroTileX={hud.heroTileX}
+        heroTileY={hud.heroTileY}
+        npcs={npcs}
+        units={units}
+        viewport={viewport}
+        showZoneLabels={showZoneLabels}
+        hidden={activeDrawer !== null}
+        onPanToTile={onPanToTile}
+        onRecenterHero={onRecenterHero}
+        onToggleZoneLabels={onToggleZoneLabels}
+      />
     </div>
   );
 };

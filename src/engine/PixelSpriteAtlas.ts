@@ -730,3 +730,6 @@ export class PixelSpriteAtlas {
     });
   }
 }
+
+export const sharedPixelAtlas = new PixelSpriteAtlas();
+

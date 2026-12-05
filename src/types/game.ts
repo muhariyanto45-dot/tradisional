@@ -21,7 +21,11 @@ export enum TileType {
   PLAZA = 9,
   FOREST_FLOOR = 10,
   CLIFF = 11,
+  FARMLAND = 12,
+  RICE_PADDY = 13,
 }
+
+export type BuildingCategory = 'housing' | 'market' | 'public' | 'worship' | 'industry';
 
 export type BuildingStyle =
   | 'apartment'
@@ -38,6 +42,39 @@ export type BuildingStyle =
   | 'watchtower'
   | 'beacon';
 
+export function inferBuildingCategory(b: {
+  category?: BuildingCategory;
+  style?: BuildingStyle;
+  name?: string;
+}): BuildingCategory {
+  if (b.category) return b.category;
+  const n = (b.name || '').toLowerCase();
+  if (/(masjid|mosque|musholla|gereja|church|pura|temple|vihara|klenteng|shrine|chapel|cathedral)/.test(n)) {
+    return 'worship';
+  }
+  if (/(pasar|market|warung|shop|store|kafe|cafe|kedai|apothecary|tavern|bazaar|mart|kiosk)/.test(n)) {
+    return 'market';
+  }
+  if (/(balai|pendopo|school|sekolah|klinik|hospital|puskesmas|museum|palace|hall|office|kantor|library|station|stasiun|imperial)/.test(n)) {
+    return 'public';
+  }
+  if (/(lumbung|mill|quarry|forge|smith|farm|shed|warehouse|factory|pabrik|forestry|barracks|watchtower|outpost|beacon)/.test(n)) {
+    return 'industry';
+  }
+  switch (b.style) {
+    case 'house':
+    case 'apartment':
+      return 'housing';
+    case 'commercial':
+      return 'market';
+    case 'civic':
+    case 'tower':
+      return 'public';
+    default:
+      return 'industry';
+  }
+}
+
 export interface WorldBuilding {
   id: string;
   x: number; // tile x
@@ -46,6 +83,8 @@ export interface WorldBuilding {
   h: number; // height in tiles
   heightLevels: number; // 1..4 stories for HD-2D shadow & roof height
   style: BuildingStyle;
+  category?: BuildingCategory;
+  customAssetId?: string;
   name: string;
   roofColor: string;
   wallColor: string;
@@ -74,13 +113,16 @@ export type PropType =
   | 'barrel'
   | 'market_stall'
   | 'vendor_counter'
-  | 'thorn_tree';
+  | 'thorn_tree'
+  | 'custom_prop';
 
 export interface WorldProp {
   id: string;
   x: number; // tile x
   y: number; // tile y
   type: PropType;
+  customAssetId?: string;
+  customLabel?: string;
   hp: number;
   maxHp: number;
   resourceYield?: Partial<ResourceStockpile>;
@@ -89,6 +131,19 @@ export interface WorldProp {
 export interface GroundingCitation {
   title: string;
   uri: string;
+}
+
+export interface WorldTrafficRoute {
+  kind: 'highway' | 'street' | 'alley' | 'bridge';
+  trafficDensity: 'low' | 'medium' | 'high';
+  points: Array<{ x: number; y: number }>; // tile coordinates
+}
+
+export interface WorldZoneLabel {
+  x: number; // tile x
+  y: number; // tile y
+  name: string;
+  kind: 'forest' | 'farmland' | 'rice_paddy' | 'park' | 'housing' | 'market' | 'public' | 'worship';
 }
 
 export interface WorldData {
@@ -111,6 +166,10 @@ export interface WorldData {
   spawnX: number;
   spawnY: number;
   citations?: GroundingCitation[];
+  administrativeBoundary?: Array<{ x: number; y: number }>; // tile coords
+  trafficRoutes?: WorldTrafficRoute[];
+  zoneLabels?: WorldZoneLabel[];
+  customNpcs?: AmbientNpc[];
 }
 
 export interface ResourceStockpile {
@@ -173,6 +232,42 @@ export interface RtsUnit {
   ownerId: string;
 }
 
+export type CharacterActionState = 'idle' | 'walk' | 'work' | 'attack';
+
+export type CustomCharacterRole = 'farmer' | 'merchant' | 'guard' | 'scout' | 'citizen';
+
+export interface CharacterBehaviorRule {
+  action: CharacterActionState;
+  label: string;
+  triggerCondition: string;
+  enabled: boolean;
+}
+
+export type AmbientNpcRole = 'farmer' | 'merchant' | 'citizen' | 'worshipper' | 'cart' | 'traveler' | 'guard';
+
+export interface AmbientNpc {
+  id: string;
+  role: AmbientNpcRole;
+  spriteKind: 'worker' | 'herbalist' | 'noble' | 'mage';
+  x: number;
+  y: number;
+  targetX: number;
+  targetY: number;
+  facing: 'left' | 'right';
+  state: 'walk' | 'work' | 'idle' | 'attack';
+  stateTimer: number;
+  routeIndex?: number;
+  routeStep?: number;
+  routeDir?: 1 | -1;
+  cartColor?: string;
+  speed: number;
+  seed: number;
+  customAssetId?: string;
+  customLabel?: string;
+  carryTorchInFog?: boolean;
+  attackCooldown?: number;
+}
+
 export type EnemyKind = 'raider' | 'slime' | 'automaton';
 
 export interface EnemyUnit {
@@ -227,16 +322,33 @@ export interface RtsStructureBlueprint {
   wallColor: string;
 }
 
+export interface CustomAssetItem {
+  id: string;
+  name: string;
+  kind: 'building' | 'prop' | 'character';
+  buildingCategory: BuildingCategory;
+  tileW: number;
+  tileH: number;
+  dataUrl: string;
+  removeBg: boolean;
+  createdAt: number;
+  characterRole?: CustomCharacterRole;
+  characterActions?: CharacterBehaviorRule[];
+  carryTorchInFog?: boolean;
+}
+
 export interface SandboxBrush {
-  category: 'terrain' | 'elevation' | 'prop' | 'building' | 'erase';
+  category: 'terrain' | 'prop' | 'building' | 'assets' | 'erase';
   tileType: TileType;
-  elevationDelta: 1 | -1;
   propType: PropType;
   buildingStyle: BuildingStyle;
+  buildingCategory?: BuildingCategory;
   buildingW: number;
   buildingH: number;
   buildingHeight: number;
   buildingName: string;
+  customAssetId?: string;
+  customAssetKind?: 'building' | 'prop' | 'character';
   brushSize: 1 | 2 | 3 | 4;
   brushShape?: 'circle' | 'square';
   organicFlow?: boolean;
@@ -260,6 +372,7 @@ export interface HudSnapshot {
   selectedUnitCount: number;
   enemyCount: number;
   buildingCount: number;
+  npcCount: number;
   equipment: HeroEquipment;
   craftedItems: string[];
   activeOrderHint: string;
@@ -270,7 +383,7 @@ export interface SemanticMapPoint {
   y: number; // normalized 0..100
 }
 
-// Semantic map output schema returned by Gemini Vision / Grounding before deterministic rasterization
+// Semantic map output schema returned by Gemini Vision / Grounding + OSM Boundary before deterministic rasterization
 export interface SemanticMapRoad {
   x1: number; // normalized 0..100
   y1: number; // normalized 0..100
@@ -278,7 +391,23 @@ export interface SemanticMapRoad {
   y2: number; // normalized 0..100
   waypoints?: SemanticMapPoint[];
   kind: 'highway' | 'street' | 'alley' | 'bridge';
+  trafficDensity?: 'low' | 'medium' | 'high';
 }
+
+export type SemanticZoneKind =
+  | 'water'
+  | 'park'
+  | 'plaza'
+  | 'sand'
+  | 'cliff'
+  | 'urban_district'
+  | 'forest'
+  | 'farmland'
+  | 'rice_paddy'
+  | 'housing_district'
+  | 'market_district'
+  | 'public_district'
+  | 'worship_district';
 
 export interface SemanticMapZone {
   x: number; // normalized 0..100
@@ -286,7 +415,8 @@ export interface SemanticMapZone {
   w: number;
   h: number;
   polygon?: SemanticMapPoint[];
-  kind: 'water' | 'park' | 'plaza' | 'sand' | 'cliff' | 'urban_district' | 'forest';
+  kind: SemanticZoneKind;
+  label?: string;
 }
 
 export interface SemanticMapBuilding {
@@ -296,6 +426,7 @@ export interface SemanticMapBuilding {
   h: number; // normalized 2..20
   stories: number; // 1..4
   style: BuildingStyle;
+  category?: BuildingCategory;
   label: string;
 }
 
@@ -305,7 +436,7 @@ export interface SemanticMapBlueprint {
   biome: BiomeType;
   suggestedWeather: WeatherCondition;
   outerBoundary?: SemanticMapPoint[];
-  exteriorMode?: 'coast_and_mountains' | 'island_ocean' | 'mountain_valley';
+  exteriorMode?: 'coast_and_mountains' | 'island_ocean' | 'mountain_valley' | 'open_countryside';
   bayAnchor?: SemanticMapPoint;
   spawnHint?: SemanticMapPoint;
   roads: SemanticMapRoad[];

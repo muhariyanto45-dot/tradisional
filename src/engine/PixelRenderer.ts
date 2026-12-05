@@ -1,8 +1,12 @@
-import { PixelSpriteAtlas } from './PixelSpriteAtlas';
-import { CharacterAnimState, SpriteSheetLoader } from './SpriteSheetLoader';
+import { sharedPixelAtlas } from './PixelSpriteAtlas';
+import { CharacterAnimState, sharedSpriteLoader } from './SpriteSheetLoader';
+import { getCustomAssetCanvas, getCustomCharacterFrame } from '../services/customAssetService';
 import {
+  AmbientNpc,
+  BuildingCategory,
   EnemyUnit,
   HeroState,
+  inferBuildingCategory,
   PlayMode,
   RemotePlayer,
   RtsUnit,
@@ -13,6 +17,7 @@ import {
   WorldBuilding,
   WorldData,
   WorldProp,
+  WorldZoneLabel,
 } from '../types/game';
 
 export const TILE_SIZE = 32;
@@ -158,6 +163,7 @@ export interface RenderInputState {
   remotePlayers: RemotePlayer[];
   units: RtsUnit[];
   enemies: EnemyUnit[];
+  npcs?: AmbientNpc[];
   particles: Particle[];
   microFlora?: Map<number, MicroFloraItem[]>;
   fish?: AmbientFish[];
@@ -174,7 +180,27 @@ export interface RenderInputState {
   hoverWorld?: { x: number; y: number } | null;
   pendingBuild: { w: number; h: number; valid: boolean; label: string } | null;
   sandboxBrush: SandboxBrush | null;
+  showZoneLabels?: boolean;
 }
+
+const CATEGORY_BADGE: Record<BuildingCategory, { color: string; tag: string }> = {
+  housing: { color: '#F59E0B', tag: 'RMH' },
+  market: { color: '#FB7185', tag: 'PSR' },
+  public: { color: '#38BDF8', tag: 'UMM' },
+  worship: { color: '#C084FC', tag: 'IBD' },
+  industry: { color: '#A3E635', tag: 'IND' },
+};
+
+const ZONE_BADGE_COLOR: Record<WorldZoneLabel['kind'], string> = {
+  forest: '#4ADE80',
+  farmland: '#FBBF24',
+  rice_paddy: '#34D399',
+  park: '#A3E635',
+  housing: '#FDBA74',
+  market: '#FDA4AF',
+  public: '#7DD3FC',
+  worship: '#D8B4FE',
+};
 
 const TILE_COLORS: Record<TileType, [string, string]> = {
   [TileType.GRASS]: ['#76935E', '#708C58'],
@@ -189,6 +215,8 @@ const TILE_COLORS: Record<TileType, [string, string]> = {
   [TileType.PLAZA]: ['#C7BEB2', '#B8AFA4'],
   [TileType.FOREST_FLOOR]: ['#5A7648', '#526C41'],
   [TileType.CLIFF]: ['#786557', '#5E4E43'],
+  [TileType.FARMLAND]: ['#8E6844', '#815E3C'],
+  [TileType.RICE_PADDY]: ['#589A78', '#4F8D6D'],
 };
 
 const TERRAIN_LAYER_RANK: Record<number, number> = {
@@ -196,14 +224,16 @@ const TERRAIN_LAYER_RANK: Record<number, number> = {
   [TileType.WATER_SHALLOW]: 1,
   [TileType.SAND]: 2,
   [TileType.GRASS]: 3,
-  [TileType.PARK_GRASS]: 4,
-  [TileType.FOREST_FLOOR]: 5,
-  [TileType.DIRT]: 6,
-  [TileType.ROAD_COBBLE]: 7,
-  [TileType.SIDEWALK]: 8,
-  [TileType.PLAZA]: 9,
-  [TileType.ROAD_ASPHALT]: 10,
-  [TileType.CLIFF]: 11,
+  [TileType.FARMLAND]: 4,
+  [TileType.RICE_PADDY]: 5,
+  [TileType.PARK_GRASS]: 6,
+  [TileType.FOREST_FLOOR]: 7,
+  [TileType.DIRT]: 8,
+  [TileType.ROAD_COBBLE]: 9,
+  [TileType.SIDEWALK]: 10,
+  [TileType.PLAZA]: 11,
+  [TileType.ROAD_ASPHALT]: 12,
+  [TileType.CLIFF]: 13,
 };
 
 function isGrassyTile(t: number): boolean {
@@ -274,17 +304,24 @@ function themeHex(hex: string, tile: number, season: SeasonType, isWet: boolean)
   let out = hex;
   if (season === 'summer') {
     if (isGrassyTile(tile)) out = mixHex(out, '#9BB55E', 0.16);
-    else if (tile === TileType.SAND || tile === TileType.DIRT) out = mixHex(out, '#F1D494', 0.14);
+    else if (tile === TileType.RICE_PADDY) out = mixHex(out, '#7CB564', 0.18);
+    else if (tile === TileType.SAND || tile === TileType.DIRT || tile === TileType.FARMLAND) {
+      out = mixHex(out, '#F1D494', 0.12);
+    }
   } else if (season === 'autumn') {
     if (tile === TileType.GRASS) out = mixHex(out, '#A78B46', 0.44);
     else if (tile === TileType.PARK_GRASS) out = mixHex(out, '#BE9B4E', 0.46);
     else if (tile === TileType.FOREST_FLOOR) out = mixHex(out, '#87623D', 0.5);
+    else if (tile === TileType.RICE_PADDY) out = mixHex(out, '#D8A948', 0.54);
+    else if (tile === TileType.FARMLAND) out = mixHex(out, '#A67A4B', 0.25);
     else if (tile === TileType.DIRT) out = mixHex(out, '#C79B68', 0.18);
     else if (tile === TileType.SAND) out = mixHex(out, '#D8B986', 0.12);
   } else if (season === 'winter') {
     if (tile === TileType.GRASS) out = mixHex(out, '#CBD8D1', 0.56);
     else if (tile === TileType.PARK_GRASS) out = mixHex(out, '#DAE6DF', 0.62);
     else if (tile === TileType.FOREST_FLOOR) out = mixHex(out, '#9AB0A8', 0.52);
+    else if (tile === TileType.RICE_PADDY) out = mixHex(out, '#9FC6CE', 0.56);
+    else if (tile === TileType.FARMLAND) out = mixHex(out, '#B8AEA5', 0.46);
     else if (tile === TileType.DIRT) out = mixHex(out, '#C9BEB2', 0.36);
     else if (tile === TileType.SAND) out = mixHex(out, '#DDD7CD', 0.44);
     else if (tile === TileType.CLIFF) out = mixHex(out, '#A6B1B9', 0.25);
@@ -310,6 +347,8 @@ function getSurroundColors(
   else if (t === TileType.CLIFF) base = { fill: '#786557', edge: '#5E4E43', blade: '#8D796A', isGrass: false };
   else if (t === TileType.PARK_GRASS) base = { fill: '#88A66A', edge: '#739157', blade: '#9DBA7E', isGrass: true };
   else if (t === TileType.FOREST_FLOOR) base = { fill: '#5A7648', edge: '#4B643B', blade: '#6E8D59', isGrass: true };
+  else if (t === TileType.FARMLAND) base = { fill: '#8E6844', edge: '#6E4E31', blade: '#A27B52', isGrass: false };
+  else if (t === TileType.RICE_PADDY) base = { fill: '#589A78', edge: '#467D61', blade: '#76B88D', isGrass: true };
 
   return {
     fill: themeHex(base.fill, t, season, isWet),
@@ -460,13 +499,14 @@ function shadeHex(hex: string, factor: number): string {
 }
 
 export class PixelRenderer {
-  private atlas = new PixelSpriteAtlas();
-  private sprites = new SpriteSheetLoader();
+  private atlas = sharedPixelAtlas;
+  private sprites = sharedSpriteLoader;
   private chunkCanvases = new Map<string, HTMLCanvasElement>();
   private dirtyChunks = new Set<string>();
   private worldId = '';
   private remoteMotion = new Map<string, { x: number; y: number; movingUntil: number }>();
   private plazaCenters: Map<number, { cx: number; cy: number }> | null = null;
+  private fogCanvas: HTMLCanvasElement | null = null;
 
   public resetCache(worldId: string, season: SeasonType = 'spring', isWet = false): void {
     const cacheKey = `${worldId}|${season}|${isWet ? 'wet' : 'dry'}`;
@@ -1231,6 +1271,120 @@ export class PixelRenderer {
                 }
               }
             }
+          } else if (tile === TileType.FARMLAND) {
+            // Tilled earth furrows + cozy row crops (Ladang / Kebun)
+            const ridgeDark = T('#735133', tile);
+            const ridgeLight = T('#A67C53', tile);
+            for (let row = 2; row < TILE_SIZE - 2; row += 6) {
+              ctx.fillStyle = ridgeDark;
+              ctx.fillRect(px + 2, py + row, TILE_SIZE - 4, 2);
+              ctx.fillStyle = ridgeLight;
+              ctx.fillRect(px + 2, py + row + 2, TILE_SIZE - 4, 2);
+              if (season !== 'winter') {
+                const cropCol =
+                  season === 'autumn'
+                    ? rngB > 0.5
+                      ? '#D99B43'
+                      : '#789A54'
+                    : rngB > 0.55
+                    ? '#6EA24D'
+                    : '#83B85B';
+                const blossomCol = rng > 0.72 ? '#F4C95D' : '#E07A5F';
+                for (let cx2 = 4 + ((tx * 3 + row) % 4); cx2 < TILE_SIZE - 5; cx2 += 6) {
+                  ctx.fillStyle = T('#4D7239', tile);
+                  ctx.fillRect(px + cx2, py + row + 1, 3, 2);
+                  ctx.fillStyle = cropCol;
+                  ctx.fillRect(px + cx2, py + row - 1, 3, 2);
+                  if ((cx2 + row + tx) % 12 === 0 && rng > 0.45) {
+                    ctx.fillStyle = blossomCol;
+                    ctx.fillRect(px + cx2 + 1, py + row - 1, 1, 1);
+                  }
+                }
+              } else {
+                ctx.fillStyle = '#DCE6E9';
+                ctx.fillRect(px + 3, py + row + 2, TILE_SIZE - 6, 1);
+              }
+            }
+            // Organic wavy edges where Farmland meets non-farmland
+            const { rawMask } = computeBlobMask(up, right, down, left, ur, dr, dl, ul, (t) =>
+              t === -1 || t === TileType.FARMLAND || isRoadSurface(t)
+            );
+            if (rawMask !== 255) {
+              const nB = (rawMask & 1) !== 0;
+              const eB = (rawMask & 2) !== 0;
+              const sB = (rawMask & 4) !== 0;
+              const wB = (rawMask & 8) !== 0;
+              const neB = (rawMask & 16) !== 0;
+              const seB = (rawMask & 32) !== 0;
+              const swB = (rawMask & 64) !== 0;
+              const nwB = (rawMask & 128) !== 0;
+              const fallbackN =
+                [up, right, down, left, ul, ur, dl, dr].find((n) => n !== -1 && n !== TileType.FARMLAND && !isRoadSurface(n)) ??
+                TileType.GRASS;
+              for (let ly2 = 0; ly2 < TILE_SIZE; ly2 += 2) {
+                const v = (ly2 + 1) / TILE_SIZE;
+                const wy = ty + v;
+                for (let lx2 = 0; lx2 < TILE_SIZE; lx2 += 2) {
+                  const u = (lx2 + 1) / TILE_SIZE;
+                  const wx = tx + u;
+                  const d = this.computeBlobSDF(u, v, nB, eB, sB, wB, neB, seB, swB, nwB, 0.36, 0.2);
+                  if (d > 0.28) continue;
+                  const sd = d + fbmWave2D(wx, wy) * 0.08;
+                  const col = getSurroundColors(fallbackN, fallbackN, season, isWet);
+                  if (sd < 0.09) {
+                    ctx.fillStyle = col.fill;
+                    ctx.fillRect(px + lx2, py + ly2, 2, 2);
+                  } else if (sd < 0.16) {
+                    ctx.fillStyle = col.edge;
+                    ctx.fillRect(px + lx2, py + ly2, 2, 2);
+                  }
+                }
+              }
+            }
+          } else if (tile === TileType.RICE_PADDY) {
+            // Irrigated Terraced Rice Paddy (Sawah) with galengan earthen bunds & bright rice shoots
+            const waterTone = season === 'winter' ? '#9EC0C8' : '#4F8B8D';
+            const glintTone = season === 'winter' ? '#D6EAEE' : '#74B2AF';
+            ctx.fillStyle = waterTone;
+            ctx.fillRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4);
+            ctx.fillStyle = glintTone;
+            ctx.fillRect(px + 5 + ((tx * 3) % 8), py + 6, 7, 1);
+            ctx.fillRect(px + 14, py + 20, 8, 1);
+
+            // Galengan earthen bunds on terraced borders
+            const bundFill = T('#758C59', TileType.GRASS);
+            const bundShadow = T('#586B43', TileType.GRASS);
+            if (up !== TileType.RICE_PADDY) {
+              ctx.fillStyle = bundFill;
+              ctx.fillRect(px, py, TILE_SIZE, 3);
+              ctx.fillStyle = bundShadow;
+              ctx.fillRect(px, py + 3, TILE_SIZE, 1);
+            }
+            if (left !== TileType.RICE_PADDY) {
+              ctx.fillStyle = bundFill;
+              ctx.fillRect(px, py, 3, TILE_SIZE);
+            }
+            if (down !== TileType.RICE_PADDY || (ty % 3 === 2)) {
+              ctx.fillStyle = bundShadow;
+              ctx.fillRect(px, py + TILE_SIZE - 2, TILE_SIZE, 2);
+            }
+            if (right !== TileType.RICE_PADDY || (tx % 4 === 3)) {
+              ctx.fillStyle = bundShadow;
+              ctx.fillRect(px + TILE_SIZE - 2, py, 2, TILE_SIZE);
+            }
+
+            // Tufted rice paddy seedlings / golden stalks
+            const stalkBase = season === 'autumn' ? '#B9842E' : season === 'winter' ? '#8CA49A' : '#4E8C54';
+            const stalkTip = season === 'autumn' ? '#F2C14E' : season === 'winter' ? '#C4D6CE' : '#80C46B';
+            for (let sy = 6; sy < TILE_SIZE - 5; sy += 6) {
+              for (let sx = 5 + ((sy / 6) % 2) * 3; sx < TILE_SIZE - 4; sx += 7) {
+                ctx.fillStyle = stalkBase;
+                ctx.fillRect(px + sx, py + sy, 2, 2);
+                ctx.fillStyle = stalkTip;
+                ctx.fillRect(px + sx - 1, py + sy - 2, 1, 2);
+                ctx.fillRect(px + sx + 1, py + sy - 2, 1, 2);
+              }
+            }
           }
 
           // 3. Universal 47-Tile Blob + Wavy Noise Auto-Tiling & Auto Stone Curbs for Roads & Plazas
@@ -1765,6 +1919,25 @@ export class PixelRenderer {
       }
     }
 
+    // 2c. Ground-level subtle boundary shadow before Y-sorted entities (crisp glowing dashed border draws over fog below)
+    if (world.administrativeBoundary && world.administrativeBoundary.length >= 3) {
+      ctx.save();
+      ctx.beginPath();
+      world.administrativeBoundary.forEach((pt, idx) => {
+        const wx = pt.x * TILE_SIZE;
+        const wy = pt.y * TILE_SIZE;
+        if (idx === 0) ctx.moveTo(wx, wy);
+        else ctx.lineTo(wx, wy);
+      });
+      ctx.closePath();
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = 'rgba(15, 10, 8, 0.42)';
+      ctx.setLineDash([12, 7]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
     const sunShift = Math.cos((world.timeOfDay / 24) * Math.PI * 2) * 8;
     const isNight = world.timeOfDay < 6.5 || world.timeOfDay > 18.5;
     const isDusk = (world.timeOfDay >= 17 && world.timeOfDay <= 19.5) || (world.timeOfDay >= 5.5 && world.timeOfDay <= 7.5);
@@ -1796,6 +1969,20 @@ export class PixelRenderer {
         sortY: (b.y + b.h) * TILE_SIZE,
         draw: () => this.drawBuilding(ctx, b, sunShift, isNight || isDusk, elapsed),
       });
+    }
+
+    if (state.npcs && state.npcs.length > 0) {
+      const minPxX = (minTileX - 2) * TILE_SIZE;
+      const maxPxX = (maxTileX + 2) * TILE_SIZE;
+      const minPxY = (minTileY - 2) * TILE_SIZE;
+      const maxPxY = (maxTileY + 2) * TILE_SIZE;
+      for (const npc of state.npcs) {
+        if (npc.x < minPxX || npc.x > maxPxX || npc.y < minPxY || npc.y > maxPxY) continue;
+        drawList.push({
+          sortY: npc.y + 8,
+          draw: () => this.drawAmbientNpc(ctx, npc, elapsed, isNight || isDusk),
+        });
+      }
     }
 
     for (const u of state.units) {
@@ -1853,6 +2040,29 @@ export class PixelRenderer {
     drawList.sort((a, b) => a.sortY - b.sortY);
     for (const item of drawList) {
       item.draw();
+    }
+
+    // 3b. Readable Land-Use & District Map Cartography Labels
+    if (state.showZoneLabels !== false && world.zoneLabels && world.zoneLabels.length > 0) {
+      ctx.save();
+      ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+      for (const zl of world.zoneLabels) {
+        if (zl.x < minTileX - 4 || zl.x > maxTileX + 4 || zl.y < minTileY - 4 || zl.y > maxTileY + 4) continue;
+        const zx = Math.round(zl.x * TILE_SIZE);
+        const zy = Math.round(zl.y * TILE_SIZE);
+        const accent = ZONE_BADGE_COLOR[zl.kind] || '#E2E8F0';
+        const tw = ctx.measureText(zl.name).width;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+        ctx.fillRect(zx - Math.round(tw / 2) - 8, zy - 7, tw + 16, 15);
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(zx - Math.round(tw / 2) - 7.5, zy - 6.5, tw + 15, 14);
+        ctx.fillStyle = accent;
+        ctx.fillRect(zx - Math.round(tw / 2) - 4, zy - 2, 4, 4);
+        ctx.fillStyle = '#F8FAFC';
+        ctx.fillText(zl.name, zx - Math.round(tw / 2) + 3, zy + 4);
+      }
+      ctx.restore();
     }
 
     // 4. Particles (world space, integer-snapped to pixel grid)
@@ -1917,7 +2127,7 @@ export class PixelRenderer {
           ctx.strokeRect(tx * TILE_SIZE, ty * TILE_SIZE, state.pendingBuild.w * TILE_SIZE, state.pendingBuild.h * TILE_SIZE);
         } else if (state.playMode === 'sandbox' && state.sandboxBrush) {
           const br = state.sandboxBrush;
-          const isBrushTool = br.category === 'terrain' || br.category === 'elevation' || br.category === 'erase';
+          const isBrushTool = br.category === 'terrain' || br.category === 'erase';
           if (isBrushTool && br.brushShape !== 'square') {
             const rawCx = state.hoverWorld ? state.hoverWorld.x : (tx + 0.5) * TILE_SIZE;
             const rawCy = state.hoverWorld ? state.hoverWorld.y : (ty + 0.5) * TILE_SIZE;
@@ -1939,8 +2149,18 @@ export class PixelRenderer {
             ctx.arc(sample.sx, sample.sy, 2.5, 0, Math.PI * 2);
             ctx.fill();
           } else {
-            const bw = br.category === 'building' ? br.buildingW : br.category === 'prop' ? 1 : br.brushSize;
-            const bh = br.category === 'building' ? br.buildingH : br.category === 'prop' ? 1 : br.brushSize;
+            const bw =
+              br.category === 'building' || (br.category === 'assets' && br.customAssetKind === 'building')
+                ? br.buildingW
+                : br.category === 'prop' || br.category === 'assets'
+                ? 1
+                : br.brushSize;
+            const bh =
+              br.category === 'building' || (br.category === 'assets' && br.customAssetKind === 'building')
+                ? br.buildingH
+                : br.category === 'prop' || br.category === 'assets'
+                ? 1
+                : br.brushSize;
             ctx.strokeStyle = br.category === 'erase' ? '#EF4444' : '#F59E0B';
             ctx.lineWidth = 2;
             ctx.strokeRect(tx * TILE_SIZE, ty * TILE_SIZE, bw * TILE_SIZE, bh * TILE_SIZE);
@@ -2016,7 +2236,151 @@ export class PixelRenderer {
       ctx.restore();
     }
 
+    // 7b. Warm flickering Hero torchlight halo when exploring dark misty outskirts
+    const heroFlicker = Math.sin(elapsed * 9.5) * 4 + Math.cos(elapsed * 14.3) * 2.5;
+    if (world.administrativeBoundary && world.administrativeBoundary.length >= 3) {
+      const heroTileX = state.hero.x / TILE_SIZE;
+      const heroTileY = state.hero.y / TILE_SIZE;
+      const nearOrOutside = !this.isPointInBoundary(heroTileX, heroTileY, world.administrativeBoundary);
+      if (nearOrOutside || darkness > 0.05) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        this.drawLightHalo(ctx, state.hero.x, state.hero.y, 128 + heroFlicker, 'rgba(251, 191, 36, 0.24)');
+        ctx.restore();
+      }
+
+      // Drifting dark-slate mist wisps outside the administrative boundary
+      for (let ty = minTileY; ty <= maxTileY; ty += 2) {
+        for (let tx = minTileX; tx <= maxTileX; tx += 2) {
+          if (((tx * 11 + ty * 17) & 7) !== 0) continue;
+          if (this.isPointInBoundary(tx + 0.5, ty + 0.5, world.administrativeBoundary)) continue;
+          const driftX = Math.sin(elapsed * 0.45 + tx * 0.35 + ty * 0.2) * 20;
+          const mx = Math.round(tx * TILE_SIZE + driftX);
+          const my = Math.round(ty * TILE_SIZE + 10);
+          ctx.fillStyle = 'rgba(148, 163, 184, 0.14)';
+          ctx.beginPath();
+          ctx.ellipse(mx + 14, my, 42, 14, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
     ctx.restore();
+
+    // 7c. Exterior Dark Fog Mask with Torchlight Cutouts & Glowing Dashed Administrative Border
+    if (world.administrativeBoundary && world.administrativeBoundary.length >= 3) {
+      const fogW = Math.max(1, Math.ceil(viewW));
+      const fogH = Math.max(1, Math.ceil(viewH));
+      if (!this.fogCanvas) {
+        this.fogCanvas = document.createElement('canvas');
+      }
+      if (this.fogCanvas.width !== fogW || this.fogCanvas.height !== fogH) {
+        this.fogCanvas.width = fogW;
+        this.fogCanvas.height = fogH;
+      }
+      const fogCtx = this.fogCanvas.getContext('2d');
+      if (fogCtx) {
+        fogCtx.setTransform(1, 0, 0, 1, 0, 0);
+        fogCtx.clearRect(0, 0, fogW, fogH);
+
+        fogCtx.save();
+        fogCtx.translate(Math.round(viewW / 2 + shakeX), Math.round(viewH / 2 + shakeY));
+        fogCtx.scale(zoom, zoom);
+        fogCtx.translate(Math.round(-cameraX), Math.round(-cameraY));
+
+        // Fill exterior dark misty fog outside the irregular polygon
+        fogCtx.beginPath();
+        fogCtx.rect(-2048, -2048, world.width * TILE_SIZE + 4096, world.height * TILE_SIZE + 4096);
+        for (let i = 0; i < world.administrativeBoundary.length; i++) {
+          const bx = world.administrativeBoundary[i].x * TILE_SIZE;
+          const by = world.administrativeBoundary[i].y * TILE_SIZE;
+          if (i === 0) fogCtx.moveTo(bx, by);
+          else fogCtx.lineTo(bx, by);
+        }
+        fogCtx.closePath();
+        fogCtx.fillStyle = 'rgba(7, 11, 22, 0.88)';
+        fogCtx.fill('evenodd');
+
+        // Soft mist rim along outer boundary edge
+        fogCtx.strokeStyle = 'rgba(10, 15, 28, 0.42)';
+        fogCtx.lineWidth = 18;
+        fogCtx.lineJoin = 'round';
+        fogCtx.beginPath();
+        world.administrativeBoundary.forEach((pt, idx) => {
+          const bx = pt.x * TILE_SIZE;
+          const by = pt.y * TILE_SIZE;
+          if (idx === 0) fogCtx.moveTo(bx, by);
+          else fogCtx.lineTo(bx, by);
+        });
+        fogCtx.closePath();
+        fogCtx.stroke();
+
+        // Punch smooth radial torchlight visibility cutouts
+        fogCtx.globalCompositeOperation = 'destination-out';
+        const punchTorch = (wx: number, wy: number, radius: number) => {
+          const grad = fogCtx.createRadialGradient(wx, wy, radius * 0.18, wx, wy, radius);
+          grad.addColorStop(0, 'rgba(0,0,0,1)');
+          grad.addColorStop(0.55, 'rgba(0,0,0,0.85)');
+          grad.addColorStop(1, 'rgba(0,0,0,0)');
+          fogCtx.fillStyle = grad;
+          fogCtx.beginPath();
+          fogCtx.arc(wx, wy, radius, 0, Math.PI * 2);
+          fogCtx.fill();
+        };
+
+        punchTorch(state.hero.x, state.hero.y, 165 + heroFlicker);
+
+        for (const u of state.units) {
+          if (u.role === 'scout') {
+            punchTorch(u.x, u.y, 88 + Math.sin(elapsed * 7 + u.x) * 3);
+          }
+        }
+        if (state.npcs) {
+          for (const npc of state.npcs) {
+            if (npc.carryTorchInFog) {
+              punchTorch(npc.x, npc.y, 78 + Math.sin(elapsed * 8 + npc.seed) * 3);
+            }
+          }
+        }
+        for (const p of world.props) {
+          if (p.type === 'campfire') {
+            punchTorch((p.x + 0.5) * TILE_SIZE, (p.y + 0.5) * TILE_SIZE, 112 + Math.sin(elapsed * 10 + p.x) * 4);
+          } else if (p.type === 'streetlamp') {
+            punchTorch((p.x + 0.5) * TILE_SIZE, (p.y + 0.5) * TILE_SIZE, 82);
+          }
+        }
+        fogCtx.restore();
+
+        ctx.drawImage(this.fogCanvas, 0, 0);
+      }
+
+      // Draw crisp glowing dashed administrative border on top of fog edge
+      ctx.save();
+      ctx.translate(Math.round(viewW / 2 + shakeX), Math.round(viewH / 2 + shakeY));
+      ctx.scale(zoom, zoom);
+      ctx.translate(Math.round(-cameraX), Math.round(-cameraY));
+      ctx.beginPath();
+      world.administrativeBoundary.forEach((pt, idx) => {
+        const bx = pt.x * TILE_SIZE;
+        const by = pt.y * TILE_SIZE;
+        if (idx === 0) ctx.moveTo(bx, by);
+        else ctx.lineTo(bx, by);
+      });
+      ctx.closePath();
+      ctx.lineJoin = 'round';
+      ctx.setLineDash([12, 7]);
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = 'rgba(15, 10, 8, 0.72)';
+      ctx.stroke();
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = 'rgba(249, 115, 22, 0.45)';
+      ctx.stroke();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#FBBF24';
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
 
     // 8. Screen-Space Seasonal Atmosphere, Fog & Lightning Flash overlays
     if (season === 'summer' && !isNight && !isDusk) {
@@ -2043,6 +2407,19 @@ export class PixelRenderer {
     }
   }
 
+  private isPointInBoundary(px: number, py: number, poly: Array<{ x: number; y: number }>): boolean {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = poly[i].x;
+      const yi = poly[i].y;
+      const xj = poly[j].x;
+      const yj = poly[j].y;
+      const intersect = yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-9) + xi;
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
   private computeDarkness(timeOfDay: number, weather: WeatherCondition): number {
     let dark = 0;
     if (timeOfDay < 6) dark = 0.48;
@@ -2065,7 +2442,7 @@ export class PixelRenderer {
   }
 
   /**
-   * Renders sliced Little Witch in the Woods style buildings when loaded, with procedural fallback.
+   * Renders sliced Nusantara isometric buildings when loaded, with procedural fallback.
    */
   private drawBuilding(
     ctx: CanvasRenderingContext2D,
@@ -2079,7 +2456,8 @@ export class PixelRenderer {
     const pw = b.w * TILE_SIZE;
     const ph = b.h * TILE_SIZE;
 
-    const sheetBuilding = this.sprites.getBuildingSprite(b.style, b.x * 31 + b.y * 17);
+    const customSprite = b.customAssetId ? getCustomAssetCanvas(b.customAssetId) : null;
+    const sheetBuilding = customSprite || this.sprites.getBuildingSprite(b.style, b.x * 31 + b.y * 17);
     if (sheetBuilding && sheetBuilding.width > 16) {
       // Soft warm ground footprint shadow
       ctx.fillStyle = 'rgba(42, 31, 25, 0.24)';
@@ -2087,8 +2465,9 @@ export class PixelRenderer {
       ctx.ellipse(Math.round(px + pw / 2 + sunShift * 0.28), py + ph - 2, Math.round(pw * 0.54), Math.round(ph * 0.28), 0, 0, Math.PI * 2);
       ctx.fill();
 
-      const targetW = pw + 24;
-      const targetH = Math.round(targetW * (sheetBuilding.height / sheetBuilding.width));
+      const aspect = sheetBuilding.height / sheetBuilding.width;
+      const targetW = customSprite ? Math.round(pw + 14) : Math.round(aspect > 1.12 ? pw + 18 : pw + 28);
+      const targetH = Math.round(targetW * aspect);
       const drawX = Math.round(px + pw / 2 - targetW / 2);
       const drawY = Math.round(py + ph - targetH + 6);
 
@@ -2106,7 +2485,7 @@ export class PixelRenderer {
       }
 
       // Gentle puffing pixel chimney smoke for cozy houses & inns
-      if (b.style === 'house' || b.style === 'outpost' || b.style === 'warehouse' || b.style === 'commercial') {
+      if (!customSprite && (b.style === 'house' || b.style === 'outpost' || b.style === 'warehouse' || b.style === 'commercial')) {
         const chX = Math.round(px + pw * 0.65);
         const chY = drawY + 6;
         const smokeOffset = (elapsed * 11 + b.x) % 14;
@@ -2114,19 +2493,7 @@ export class PixelRenderer {
         ctx.fillRect(Math.round(chX + Math.sin(elapsed * 2 + b.x) * 2.5), Math.round(chY - smokeOffset), 4, 4);
       }
 
-      if (b.name) {
-        ctx.font = '600 9px "Plus Jakarta Sans", sans-serif';
-        const tw = ctx.measureText(b.name).width;
-        const lx = Math.round(px + pw / 2 - tw / 2 - 5);
-        const ly = drawY - 11;
-        ctx.fillStyle = 'rgba(34, 22, 20, 0.84)';
-        ctx.fillRect(lx, ly, tw + 10, 12);
-        ctx.strokeStyle = 'rgba(235, 193, 132, 0.45)';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(lx + 0.5, ly + 0.5, tw + 9, 11);
-        ctx.fillStyle = '#FEF3C7';
-        ctx.fillText(b.name, lx + 5, ly + 9);
-      }
+      this.drawBuildingNameplate(ctx, b, px + pw / 2, drawY - 12);
       return;
     }
 
@@ -2292,20 +2659,33 @@ export class PixelRenderer {
       ctx.fillRect(Math.round(px + pw / 2 - 3), gablePeakY - 4, 6, 6);
     }
 
-    // 7. Compact storybook wood nameplate above gable
-    if (b.name) {
-      ctx.font = '600 9px "Plus Jakarta Sans", sans-serif';
-      const tw = ctx.measureText(b.name).width;
-      const lx = Math.round(px + pw / 2 - tw / 2 - 5);
-      const ly = gablePeakY - 14;
-      ctx.fillStyle = 'rgba(34, 22, 20, 0.84)';
-      ctx.fillRect(lx, ly, tw + 10, 12);
-      ctx.strokeStyle = 'rgba(235, 193, 132, 0.45)';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(lx + 0.5, ly + 0.5, tw + 9, 11);
-      ctx.fillStyle = '#FEF3C7';
-      ctx.fillText(b.name, lx + 5, ly + 9);
-    }
+    // 7. Compact storybook wood nameplate with category color badge above gable
+    this.drawBuildingNameplate(ctx, b, px + pw / 2, gablePeakY - 14);
+  }
+
+  private drawBuildingNameplate(ctx: CanvasRenderingContext2D, b: WorldBuilding, centerX: number, topY: number): void {
+    const cat = inferBuildingCategory(b);
+    const badge = CATEGORY_BADGE[cat];
+    const label = b.name || badge.tag;
+    ctx.font = '600 9px "Plus Jakarta Sans", sans-serif';
+    const tw = ctx.measureText(label).width;
+    const tagW = 22;
+    const totalW = Math.round(tw + tagW + 10);
+    const lx = Math.round(centerX - totalW / 2);
+    const ly = Math.round(topY);
+    ctx.fillStyle = 'rgba(22, 18, 20, 0.86)';
+    ctx.fillRect(lx, ly, totalW, 13);
+    ctx.strokeStyle = badge.color;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(lx + 0.5, ly + 0.5, totalW - 1, 12);
+    ctx.fillStyle = badge.color;
+    ctx.fillRect(lx + 1, ly + 1, tagW, 11);
+    ctx.font = '700 7px "Plus Jakarta Sans", sans-serif';
+    ctx.fillStyle = '#0F172A';
+    ctx.fillText(badge.tag, lx + 3, ly + 9);
+    ctx.font = '600 9px "Plus Jakarta Sans", sans-serif';
+    ctx.fillStyle = '#FEF3C7';
+    ctx.fillText(label, lx + tagW + 5, ly + 9);
   }
 
   private drawSpriteScaled(
@@ -2341,6 +2721,21 @@ export class PixelRenderer {
     const cy = Math.round((p.y + 0.5) * TILE_SIZE);
     const seed = Math.abs(p.x * 37 + p.y * 19);
 
+    if (p.type === 'custom_prop') {
+      const customCanvas = getCustomAssetCanvas(p.customAssetId);
+      ctx.fillStyle = 'rgba(42, 31, 25, 0.24)';
+      ctx.beginPath();
+      ctx.ellipse(cx + 1, cy + 8, 12, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      if (customCanvas) {
+        this.drawSpriteScaled(ctx, customCanvas, cx, cy + 12, 40);
+      } else {
+        const fallback = this.atlas.getPropSprite('crate', 0);
+        ctx.drawImage(fallback, cx - 13, cy - 12);
+      }
+      return;
+    }
+
     if (p.type === 'tree_oak' || p.type === 'tree_pine' || p.type === 'tree_palm' || p.type === 'thorn_tree') {
       const windMult = weather === 'storm' ? 2.2 : weather === 'windy' ? 1.9 : weather === 'rain' ? 1.4 : 1.0;
       const swayTilt = Math.sin(elapsed * 1.6 * windMult + p.x * 0.65 + p.y * 0.3) * (0.018 * windMult);
@@ -2372,9 +2767,9 @@ export class PixelRenderer {
       ctx.ellipse(cx + 2, cy + 10, 26, 9, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      const stall = this.sprites.getMarketStallSprite();
+      const stall = this.sprites.getMarketStallSprite(seed);
       if (stall && stall.width > 16) {
-        this.drawSpriteScaled(ctx, stall, cx, cy + 13, 52);
+        this.drawSpriteScaled(ctx, stall, cx, cy + 13, 56);
         return;
       }
       const crateFallback = this.atlas.getPropSprite('crate', 0);
@@ -2632,6 +3027,148 @@ export class PixelRenderer {
       ctx.fillRect(px - 10, py - 21, 20, 4);
       ctx.fillStyle = '#EF4444';
       ctx.fillRect(px - 9, py - 20, Math.round(18 * (e.hp / e.maxHp)), 2);
+    }
+  }
+
+  private drawAmbientNpc(ctx: CanvasRenderingContext2D, npc: AmbientNpc, elapsed: number, litLantern: boolean): void {
+    const px = Math.round(npc.x);
+    const py = Math.round(npc.y);
+    const flipLeft = npc.facing === 'left';
+
+    if (npc.role === 'cart') {
+      // Wooden trading cart moving along city/village streets
+      ctx.fillStyle = 'rgba(42, 31, 25, 0.28)';
+      ctx.beginPath();
+      ctx.ellipse(px, py + 7, 15, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      const bounce = npc.state === 'walk' ? Math.round(Math.abs(Math.sin(elapsed * 8 + npc.seed)) * 1.2) : 0;
+      const bodyColor = npc.cartColor || '#B4693E';
+
+      // Cart body
+      ctx.fillStyle = OUTLINE;
+      ctx.fillRect(px - 12, py - 9 - bounce, 24, 12);
+      ctx.fillStyle = bodyColor;
+      ctx.fillRect(px - 11, py - 8 - bounce, 22, 10);
+      ctx.fillStyle = '#D99B52';
+      ctx.fillRect(px - 10, py - 11 - bounce, 14, 4);
+      ctx.fillStyle = '#86A569';
+      ctx.fillRect(px - 8, py - 12 - bounce, 6, 3);
+      ctx.fillStyle = '#E6CE9C';
+      ctx.fillRect(px + 2, py - 10 - bounce, 6, 3);
+
+      // Spoked wheels
+      const wheelSpin = Math.floor(elapsed * 7 + npc.seed) % 2;
+      for (const wx of [px - 7, px + 7]) {
+        ctx.fillStyle = OUTLINE;
+        ctx.fillRect(wx - 3, py + 1, 6, 6);
+        ctx.fillStyle = '#8B5E3C';
+        ctx.fillRect(wx - 2, py + 2, 4, 4);
+        ctx.fillStyle = '#DFC496';
+        ctx.fillRect(wx - (wheelSpin ? 1 : 0), py + 3, 2, 2);
+      }
+
+      if (litLantern) {
+        ctx.fillStyle = '#FDE047';
+        ctx.fillRect(px + (flipLeft ? -12 : 10), py - 8 - bounce, 2, 3);
+      }
+
+      // Driver/merchant walking beside cart
+      const driverX = px + (flipLeft ? -16 : 16);
+      const driverSprite = this.sprites.getCharacterFrame(npc.spriteKind, npc.state === 'walk' ? 'walk' : 'idle', elapsed, npc.seed);
+      if (driverSprite && driverSprite.width > 10) {
+        this.drawSpriteScaled(ctx, driverSprite, driverX, py + 8, 34, flipLeft);
+      } else {
+        const fallback = this.atlas.getRtsUnitSprite('worker', npc.state === 'walk' ? 1 : 0, false);
+        ctx.drawImage(fallback, driverX - 11, py - 18);
+      }
+      return;
+    }
+
+    // Custom uploaded 4-row character NPC
+    if (npc.customAssetId) {
+      const bob = npc.state === 'idle' ? Math.round(Math.sin(elapsed * 2.6 + npc.seed) * 0.7) : 0;
+      ctx.fillStyle = 'rgba(42, 31, 25, 0.25)';
+      ctx.beginPath();
+      ctx.ellipse(px, py + 6, 8, 3.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      const customFrame = getCustomCharacterFrame(npc.customAssetId, npc.state, elapsed, npc.seed);
+      if (customFrame && customFrame.width > 8) {
+        this.drawSpriteScaled(ctx, customFrame, px, py + 8 + bob, 36, flipLeft);
+      } else {
+        const fallback = this.atlas.getRtsUnitSprite(npc.role === 'guard' ? 'knight' : 'worker', 0, false);
+        ctx.drawImage(fallback, px - 12, py - 19 + bob);
+      }
+
+      if (npc.state === 'attack') {
+        const dirAngle = flipLeft ? Math.PI : 0;
+        ctx.strokeStyle = 'rgba(248, 113, 113, 0.8)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(px, py - 10, 16, dirAngle - 0.7, dirAngle + 0.7);
+        ctx.stroke();
+      }
+
+      if (npc.carryTorchInFog) {
+        const tx = px + (flipLeft ? -9 : 9);
+        const ty = py - 11 + bob;
+        ctx.fillStyle = '#F97316';
+        ctx.fillRect(tx - 1, ty - 1, 3, 3);
+        ctx.fillStyle = '#FEF08A';
+        ctx.fillRect(tx, ty - 2, 2, 2);
+      }
+
+      if (npc.customLabel) {
+        ctx.font = '600 8px "Plus Jakarta Sans", sans-serif';
+        const w = ctx.measureText(npc.customLabel).width;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+        ctx.fillRect(Math.round(px - w / 2 - 3), py - 39 + bob, w + 6, 10);
+        ctx.fillStyle = '#FDE68A';
+        ctx.fillText(npc.customLabel, Math.round(px - w / 2), py - 31 + bob);
+      }
+      return;
+    }
+
+    // Living Villagers (farmer, merchant, citizen, worshipper, traveler)
+    const bob = npc.state === 'idle' ? Math.round(Math.sin(elapsed * 2.6 + npc.seed) * 0.7) : 0;
+    ctx.fillStyle = 'rgba(42, 31, 25, 0.25)';
+    ctx.beginPath();
+    ctx.ellipse(px, py + 6, 8, 3.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const anim: CharacterAnimState =
+      npc.state === 'work'
+        ? 'harvest'
+        : npc.state === 'attack'
+        ? 'attack'
+        : npc.state === 'walk'
+        ? 'walk'
+        : 'idle';
+    const sprite = this.sprites.getCharacterFrame(npc.spriteKind, anim, elapsed, npc.seed);
+    if (sprite && sprite.width > 10) {
+      this.drawSpriteScaled(ctx, sprite, px, py + 8 + bob, 35, flipLeft);
+    } else {
+      const step: 0 | 1 | 2 = npc.state === 'walk' ? (Math.floor(elapsed * 7 + npc.seed) % 2 === 0 ? 1 : 2) : 0;
+      const roleFallback = npc.role === 'farmer' ? 'worker' : npc.role === 'merchant' ? 'archer' : 'scout';
+      const fallback = this.atlas.getRtsUnitSprite(roleFallback, step, false);
+      ctx.drawImage(fallback, px - 12, py - 19 + bob);
+    }
+
+    // Subtle work/role accent pixel (straw hat brim for farmer, market satchel for merchant, lantern at night)
+    if (npc.role === 'farmer') {
+      ctx.fillStyle = '#E9C46A';
+      ctx.fillRect(px - 6, py - 24 + bob, 12, 2);
+    } else if (npc.role === 'merchant') {
+      ctx.fillStyle = '#E07A5F';
+      ctx.fillRect(px + (flipLeft ? 3 : -6), py - 9 + bob, 4, 4);
+    } else if (npc.role === 'worshipper') {
+      ctx.fillStyle = '#D8B4FE';
+      ctx.fillRect(px - 2, py - 25 + bob, 4, 2);
+    }
+    if (litLantern && npc.state === 'walk') {
+      ctx.fillStyle = '#FEF08A';
+      ctx.fillRect(px + (flipLeft ? -7 : 6), py - 8, 2, 2);
     }
   }
 }

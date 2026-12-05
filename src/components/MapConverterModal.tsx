@@ -7,8 +7,12 @@ import {
   Pin,
   useMapsLibrary,
 } from '@vis.gl/react-google-maps';
-import { Globe, Image as ImageIcon, Link2, Loader2, MapPin, Search, Sparkles, X } from 'lucide-react';
+import { FileUp, Globe, Image as ImageIcon, Link2, Loader2, MapPin, Search, Sparkles, X } from 'lucide-react';
 import { buildPresetWorld, PRESET_LOCATIONS } from '../data/presets';
+import {
+  extractBoundaryFromScreenshotDataUrl,
+  NormalizedPoint,
+} from '../services/screenshotBoundaryTracer';
 import { WorldData } from '../types/game';
 
 interface MapConverterModalProps {
@@ -17,7 +21,7 @@ interface MapConverterModalProps {
   onWorldReady: (world: WorldData) => void;
 }
 
-type ConverterTab = 'interactive' | 'screenshot' | 'link';
+type ConverterTab = 'interactive' | 'screenshot' | 'link' | 'geojson';
 
 const MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
 
@@ -264,6 +268,13 @@ export const MapConverterModal: React.FC<MapConverterModalProps> = ({
   const [linkInput, setLinkInput] = useState('');
   const [screenshotPreview, setScreenshotPreview] = useState<string | null>(null);
   const [screenshotMime, setScreenshotMime] = useState<string>('image/png');
+  const [tracedBoundary, setTracedBoundary] = useState<NormalizedPoint[] | undefined>(undefined);
+  const [tracingBoundary, setTracingBoundary] = useState(false);
+
+  const [geojsonRingLngLat, setGeojsonRingLngLat] = useState<Array<[number, number]> | null>(null);
+  const [geojsonPreviewPoly, setGeojsonPreviewPoly] = useState<NormalizedPoint[] | null>(null);
+  const [geojsonFileName, setGeojsonFileName] = useState<string>('');
+
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isQuotaError, setIsQuotaError] = useState(false);
@@ -295,13 +306,127 @@ export const MapConverterModal: React.FC<MapConverterModalProps> = ({
     setErrorMsg(null);
     setIsQuotaError(false);
     setScreenshotMime(file.type);
+    setTracedBoundary(undefined);
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
-        setScreenshotPreview(reader.result);
+        const dataUrl = reader.result;
+        setScreenshotPreview(dataUrl);
+        setTracingBoundary(true);
+        void extractBoundaryFromScreenshotDataUrl(dataUrl).then((poly) => {
+          setTracedBoundary(poly);
+          setTracingBoundary(false);
+        });
       }
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleGeoJsonFile = (file: File | undefined) => {
+    if (!file) return;
+    setErrorMsg(null);
+    setIsQuotaError(false);
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || '{}')) as Record<string, unknown>;
+        let geom: { type?: string; coordinates?: unknown } | null = null;
+        let props: Record<string, unknown> = {};
+
+        if (parsed.type === 'FeatureCollection' && Array.isArray(parsed.features)) {
+          const feats = parsed.features as Array<{
+            geometry?: { type?: string; coordinates?: unknown };
+            properties?: Record<string, unknown>;
+          }>;
+          const match =
+            feats.find(
+              (f) => f.geometry?.type === 'Polygon' || f.geometry?.type === 'MultiPolygon'
+            ) || feats[0];
+          if (match?.geometry) {
+            geom = match.geometry;
+            props = match.properties || {};
+          }
+        } else if (parsed.type === 'Feature' && parsed.geometry) {
+          geom = parsed.geometry as { type?: string; coordinates?: unknown };
+          props = (parsed.properties as Record<string, unknown>) || {};
+        } else if (parsed.type === 'Polygon' || parsed.type === 'MultiPolygon') {
+          geom = parsed as { type?: string; coordinates?: unknown };
+        }
+
+        let ring: Array<[number, number]> | null = null;
+        if (geom?.type === 'Polygon' && Array.isArray(geom.coordinates)) {
+          const outer = geom.coordinates[0] as Array<[number, number]>;
+          if (Array.isArray(outer) && outer.length >= 4) ring = outer;
+        } else if (geom?.type === 'MultiPolygon' && Array.isArray(geom.coordinates)) {
+          const polys = geom.coordinates as Array<Array<Array<[number, number]>>>;
+          for (const poly of polys) {
+            if (poly[0] && (!ring || poly[0].length > ring.length)) {
+              ring = poly[0];
+            }
+          }
+        }
+
+        if (!ring || ring.length < 4) {
+          setErrorMsg('File GeoJSON harus berisi geometry Polygon atau MultiPolygon yang valid.');
+          return;
+        }
+
+        const cleanRing: Array<[number, number]> = ring
+          .filter((pt) => Array.isArray(pt) && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
+          .map((pt) => [Number(pt[0]), Number(pt[1])]);
+
+        if (cleanRing.length < 4) {
+          setErrorMsg('Koordinat Polygon di GeoJSON tidak valid.');
+          return;
+        }
+
+        let minLng = Infinity;
+        let maxLng = -Infinity;
+        let minLat = Infinity;
+        let maxLat = -Infinity;
+        for (const [lo, la] of cleanRing) {
+          if (lo < minLng) minLng = lo;
+          if (lo > maxLng) maxLng = lo;
+          if (la < minLat) minLat = la;
+          if (la > maxLat) maxLat = la;
+        }
+        const midLat = (minLat + maxLat) * 0.5;
+        const cosLat = Math.max(0.25, Math.cos((midLat * Math.PI) / 180));
+        const spanLng = Math.max(1e-5, (maxLng - minLng) * cosLat);
+        const spanLat = Math.max(1e-5, maxLat - minLat);
+        const maxSpan = Math.max(spanLng, spanLat);
+        const pad = 8;
+        const drawSpan = 100 - pad * 2;
+        const offsetX = pad + ((maxSpan - spanLng) / (2 * maxSpan)) * drawSpan;
+        const offsetY = pad + ((maxSpan - spanLat) / (2 * maxSpan)) * drawSpan;
+
+        const previewPts: NormalizedPoint[] = cleanRing.map(([lo, la]) => ({
+          x: Math.round((offsetX + (((lo - minLng) * cosLat) / maxSpan) * drawSpan) * 10) / 10,
+          y: Math.round((offsetY + ((maxLat - la) / maxSpan) * drawSpan) * 10) / 10,
+        }));
+
+        const propName =
+          props.name ||
+          props.NAME ||
+          props.NAMOBJ ||
+          props.DESA ||
+          props.KELURAHAN ||
+          props.WADMKD ||
+          props.WADMKK;
+
+        setGeojsonRingLngLat(cleanRing);
+        setGeojsonPreviewPoly(previewPts);
+        setGeojsonFileName(file.name);
+        if (typeof propName === 'string' && propName.trim()) {
+          setLocationName(propName.trim());
+        } else {
+          setLocationName(file.name.replace(/\.(geo)?json$/i, ''));
+        }
+      } catch {
+        setErrorMsg('Gagal membaca file GeoJSON. Pastikan format JSON valid.');
+      }
+    };
+    reader.readAsText(file);
   };
 
   const handleConvert = async () => {
@@ -310,6 +435,10 @@ export const MapConverterModal: React.FC<MapConverterModalProps> = ({
 
     if (tab === 'link' && !linkInput.trim()) {
       setErrorMsg('Please paste a Google Maps URL, coordinates, or place name.');
+      return;
+    }
+    if (tab === 'geojson' && (!geojsonRingLngLat || geojsonRingLngLat.length < 4)) {
+      setErrorMsg('Please upload a valid GeoJSON polygon file first.');
       return;
     }
 
@@ -321,7 +450,15 @@ export const MapConverterModal: React.FC<MapConverterModalProps> = ({
               mode: 'screenshot',
               imageBase64: screenshotPreview,
               mimeType: screenshotMime,
+              tracedBoundary,
               locationName: locationName || 'Uploaded Map Screenshot',
+              scaleRatio,
+            }
+          : tab === 'geojson'
+          ? {
+              mode: 'geojson',
+              outerRingLngLat: geojsonRingLngLat,
+              locationName: locationName || geojsonFileName || 'GeoJSON Territory',
               scaleRatio,
             }
           : tab === 'link'
@@ -392,42 +529,54 @@ export const MapConverterModal: React.FC<MapConverterModalProps> = ({
 
         <div className="p-6 space-y-5 overflow-y-auto">
           {/* Input Mode Tabs */}
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-950 border border-slate-800">
+          <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-slate-950 border border-slate-800">
             <button
               type="button"
               onClick={() => switchTab('interactive')}
-              className={`flex items-center justify-center gap-2 py-2 px-3 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 tab === 'interactive'
                   ? 'bg-slate-800 text-amber-400'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              <Globe className="w-3.5 h-3.5" />
+              <Globe className="w-3.5 h-3.5 shrink-0" />
               Interactive Map
             </button>
             <button
               type="button"
               onClick={() => switchTab('screenshot')}
-              className={`flex items-center justify-center gap-2 py-2 px-3 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 tab === 'screenshot'
                   ? 'bg-slate-800 text-amber-400'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              <ImageIcon className="w-3.5 h-3.5" />
-              Screenshot Upload
+              <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+              Screenshot Trace
             </button>
             <button
               type="button"
               onClick={() => switchTab('link')}
-              className={`flex items-center justify-center gap-2 py-2 px-3 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 tab === 'link'
                   ? 'bg-slate-800 text-amber-400'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              <Link2 className="w-3.5 h-3.5" />
-              Link / Coordinates
+              <Link2 className="w-3.5 h-3.5 shrink-0" />
+              Link / Name
+            </button>
+            <button
+              type="button"
+              onClick={() => switchTab('geojson')}
+              className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                tab === 'geojson'
+                  ? 'bg-slate-800 text-amber-400'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <FileUp className="w-3.5 h-3.5 shrink-0" />
+              GeoJSON Polygon
             </button>
           </div>
 
@@ -461,7 +610,7 @@ export const MapConverterModal: React.FC<MapConverterModalProps> = ({
           {tab === 'screenshot' && (
             <div className="space-y-3">
               <label
-                className="flex flex-col items-center justify-center gap-2 h-52 rounded-lg border-2 border-dashed border-slate-700 hover:border-amber-500/70 bg-slate-950/70 cursor-pointer transition-colors p-4 text-center"
+                className="relative flex flex-col items-center justify-center gap-2 h-52 rounded-lg border-2 border-dashed border-slate-700 hover:border-amber-500/70 bg-slate-950/70 cursor-pointer transition-colors p-4 text-center overflow-hidden"
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={(e) => {
                   e.preventDefault();
@@ -475,28 +624,58 @@ export const MapConverterModal: React.FC<MapConverterModalProps> = ({
                   onChange={(e) => handleFileChange(e.target.files?.[0])}
                 />
                 {screenshotPreview ? (
-                  <img
-                    src={screenshotPreview}
-                    alt="Uploaded Google Maps screenshot"
-                    className="max-h-44 rounded object-contain"
-                  />
+                  <div className="relative h-44 flex items-center justify-center">
+                    <img
+                      src={screenshotPreview}
+                      alt="Uploaded Google Maps screenshot"
+                      className="max-h-44 rounded object-contain"
+                    />
+                    {tracedBoundary && tracedBoundary.length >= 6 && (
+                      <svg
+                        viewBox="0 0 100 100"
+                        preserveAspectRatio="none"
+                        className="absolute inset-0 w-full h-full pointer-events-none"
+                      >
+                        <polygon
+                          points={tracedBoundary.map((p) => `${p.x},${p.y}`).join(' ')}
+                          fill="rgba(249,115,22,0.12)"
+                          stroke="#FBBF24"
+                          strokeWidth="1.2"
+                          strokeDasharray="3,2"
+                        />
+                      </svg>
+                    )}
+                  </div>
                 ) : (
                   <>
                     <ImageIcon className="w-8 h-8 text-amber-400" />
                     <span className="text-sm font-medium text-slate-200">
-                      Drop a Google Maps screenshot here or click to browse
+                      Drop a Google Maps screenshot or boundary cutout here
                     </span>
                     <span className="text-xs text-slate-500">
-                      Supports PNG, JPEG, WebP · Roads, buildings, water, and trees are traced accurately
+                      Detects red-orange dashed administrative borders &amp; cutout silhouettes automatically
                     </span>
                   </>
                 )}
               </label>
+
+              {screenshotPreview && (
+                <div className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800">
+                  <span className={tracedBoundary ? 'text-amber-300 font-medium' : 'text-slate-400'}>
+                    {tracingBoundary
+                      ? 'Mendeteksi garis batas administratif...'
+                      : tracedBoundary
+                      ? `Batas administratif terdeteksi otomatis (${tracedBoundary.length} titik)`
+                      : 'Tidak ada garis batas merah-oranye terdeteksi · AI akan membaca bentuk area.'}
+                  </span>
+                </div>
+              )}
+
               <input
                 type="text"
                 value={locationName}
                 onChange={(e) => setLocationName(e.target.value)}
-                placeholder="Optional area label (e.g. Malioboro Street, Yogyakarta)"
+                placeholder="Area label (e.g. Desa Pengkelak Mas)"
                 className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
               />
             </div>
@@ -505,20 +684,82 @@ export const MapConverterModal: React.FC<MapConverterModalProps> = ({
           {tab === 'link' && (
             <div className="space-y-3">
               <label className="block text-xs font-medium text-slate-300">
-                Google Maps URL, Lat/Lng Coordinates, or Place Name
+                Administrative City / Village Name, Google Maps URL, or Coordinates
               </label>
               <input
                 type="text"
                 value={linkInput}
                 onChange={(e) => setLinkInput(e.target.value)}
-                placeholder="https://maps.google.com/?q=-6.1754,106.8272 or 35.6595, 139.7004 or Central Park NY"
+                placeholder="e.g. Desa Pengkelak Mas, Kecamatan Sakra Barat, Kota Bandung, or https://maps.google.com/?q=..."
                 className="w-full px-3 py-2.5 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
               />
+              <p className="text-[11px] text-slate-400">
+                Fetches exact OSM/Overpass administrative boundary polygons, major traffic arteries, green zones (forest, farmland, rice paddies), and categorized landmarks.
+              </p>
               <input
                 type="text"
                 value={locationName}
                 onChange={(e) => setLocationName(e.target.value)}
-                placeholder="World Display Name (optional)"
+                placeholder="Custom World Display Name (optional)"
+                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+              />
+            </div>
+          )}
+
+          {tab === 'geojson' && (
+            <div className="space-y-3">
+              <label
+                className="flex flex-col items-center justify-center gap-2 h-48 rounded-lg border-2 border-dashed border-slate-700 hover:border-amber-500/70 bg-slate-950/70 cursor-pointer transition-colors p-4 text-center"
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  handleGeoJsonFile(e.dataTransfer.files[0]);
+                }}
+              >
+                <input
+                  type="file"
+                  accept=".geojson,.json,application/geo+json,application/json"
+                  className="hidden"
+                  onChange={(e) => handleGeoJsonFile(e.target.files?.[0])}
+                />
+                {geojsonPreviewPoly ? (
+                  <div className="flex items-center gap-5">
+                    <svg viewBox="0 0 100 100" className="w-32 h-32 rounded bg-slate-900 border border-slate-800 p-1">
+                      <polygon
+                        points={geojsonPreviewPoly.map((p) => `${p.x},${p.y}`).join(' ')}
+                        fill="rgba(34,197,94,0.22)"
+                        stroke="#FBBF24"
+                        strokeWidth="2"
+                        strokeDasharray="4,2"
+                      />
+                    </svg>
+                    <div className="text-left space-y-1">
+                      <div className="text-xs font-semibold text-amber-300">{geojsonFileName}</div>
+                      <div className="text-[11px] text-slate-300 font-mono">
+                        {geojsonRingLngLat?.length || 0} koordinat poligon
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Klik lagi untuk mengganti file GeoJSON
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <FileUp className="w-8 h-8 text-amber-400" />
+                    <span className="text-sm font-medium text-slate-200">
+                      Drop file .geojson / .json batas wilayah desa atau kota
+                    </span>
+                    <span className="text-xs text-slate-500">
+                      Mendukung FeatureCollection, Feature, Polygon, dan MultiPolygon
+                    </span>
+                  </>
+                )}
+              </label>
+              <input
+                type="text"
+                value={locationName}
+                onChange={(e) => setLocationName(e.target.value)}
+                placeholder="Nama wilayah (otomatis terbaca dari properti GeoJSON jika tersedia)"
                 className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
               />
             </div>
@@ -571,7 +812,11 @@ export const MapConverterModal: React.FC<MapConverterModalProps> = ({
           <div className="flex items-center justify-between gap-4 pt-1">
             <button
               type="button"
-              disabled={loading || (tab === 'screenshot' && !screenshotPreview)}
+              disabled={
+                loading ||
+                (tab === 'screenshot' && !screenshotPreview) ||
+                (tab === 'geojson' && !geojsonRingLngLat)
+              }
               onClick={() => void handleConvert()}
               className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap"
             >

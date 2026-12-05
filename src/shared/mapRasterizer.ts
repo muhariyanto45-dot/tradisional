@@ -1,12 +1,14 @@
 import {
   BiomeType,
   BuildingStyle,
+  inferBuildingCategory,
   SemanticMapBlueprint,
-  SemanticMapPoint,
   TileType,
   WorldBuilding,
   WorldData,
   WorldProp,
+  WorldTrafficRoute,
+  WorldZoneLabel,
 } from '../types/game';
 
 /**
@@ -291,17 +293,19 @@ export function rasterizeSemanticBlueprint(
     }
   }
 
-  // 1b. Optional Outer Real-World Polygon Boundary (Coastlines + Mountain Ridges)
+  // 1b. Optional Outer Real-World Administrative Polygon Boundary (Non-boxy & Freely Explorable!)
   const hasBoundary = Array.isArray(bp.outerBoundary) && bp.outerBoundary.length >= 3;
+  let administrativeBoundary: Array<{ x: number; y: number }> | undefined;
   if (hasBoundary && bp.outerBoundary) {
     const poly = bp.outerBoundary.map((p) => ({
       x: (p.x / 100) * width,
       y: (p.y / 100) * height,
     }));
+    administrativeBoundary = poly;
     const bay = bp.bayAnchor
       ? { x: (bp.bayAnchor.x / 100) * width, y: (bp.bayAnchor.y / 100) * height }
       : { x: width * 0.78, y: height * 0.62 };
-    const mode = bp.exteriorMode || 'coast_and_mountains';
+    const mode = bp.exteriorMode || 'open_countryside';
 
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
@@ -310,10 +314,9 @@ export function rasterizeSemanticBlueprint(
         const py = y + 0.5;
         const inside = pointInPolygon(px, py, poly);
         const edgeDist = distanceToPolygonEdge(px, py, poly);
-        const wobble = (hashCoord(x, y, 701) - 0.5) * 1.1;
+        const wobble = (hashCoord(x, y, 701) - 0.5) * 1.3;
 
         if (!inside) {
-          exteriorMask[idx] = 1;
           const isBaySide =
             mode === 'island_ocean' ||
             (mode === 'coast_and_mountains' &&
@@ -321,11 +324,31 @@ export function rasterizeSemanticBlueprint(
                 (px > bay.x - width * 0.14 && py > bay.y - height * 0.16)));
 
           if (isBaySide) {
+            exteriorMask[idx] = 1;
             tiles[idx] = edgeDist + wobble < 2.6 ? TileType.WATER_SHALLOW : TileType.WATER_DEEP;
             elevation[idx] = 0;
+          } else if (mode === 'mountain_valley') {
+            // Mountain valley outer ring: mostly traversable foothills & forest with distant ridge peaks
+            if (edgeDist > 8 && hashCoord(x, y, 733) > 0.45) {
+              exteriorMask[idx] = 1;
+              tiles[idx] = TileType.CLIFF;
+              elevation[idx] = 2;
+            } else {
+              tiles[idx] = hashCoord(x, y, 739) < 0.65 ? TileType.FOREST_FLOOR : TileType.GRASS;
+              elevation[idx] = edgeDist > 4 ? 1 : 0;
+            }
           } else {
-            tiles[idx] = TileType.CLIFF;
-            elevation[idx] = edgeDist < 3 ? 2 : 3;
+            // open_countryside / inland administrative boundary: open rural countryside, woods & fields outside border so user can explore & customize freely!
+            const rOut = hashCoord(x, y, 743);
+            tiles[idx] =
+              rOut < 0.44
+                ? TileType.FOREST_FLOOR
+                : rOut < 0.64
+                ? TileType.FARMLAND
+                : rOut < 0.78
+                ? TileType.PARK_GRASS
+                : TileType.GRASS;
+            elevation[idx] = 0;
           }
         } else if (edgeDist < 2.2) {
           const isBayEdge =
@@ -335,9 +358,8 @@ export function rasterizeSemanticBlueprint(
                 (px > bay.x - width * 0.14 && py > bay.y - height * 0.16)));
           if (isBayEdge && edgeDist + wobble < 1.65) {
             tiles[idx] = TileType.SAND;
-          } else if (!isBayEdge) {
-            tiles[idx] = TileType.FOREST_FLOOR;
-            elevation[idx] = Math.max(elevation[idx], 1);
+          } else if (!isBayEdge && tiles[idx] === TileType.GRASS && hashCoord(x, y, 751) < 0.4) {
+            tiles[idx] = TileType.PARK_GRASS;
           }
         }
       }
@@ -368,6 +390,7 @@ export function rasterizeSemanticBlueprint(
 
   // 3. Semantic zones (arbitrary polygons OR softly-rounded superellipses)
   const plazaCenters: Array<{ x: number; y: number }> = [];
+  const zoneLabels: WorldZoneLabel[] = [];
   for (const zone of bp.zones || []) {
     const applyZoneTile = (x: number, y: number, edgeDist: number) => {
       const idx = y * width + x;
@@ -380,6 +403,19 @@ export function rasterizeSemanticBlueprint(
         tiles[idx] = TileType.PARK_GRASS;
       } else if (zone.kind === 'forest') {
         tiles[idx] = TileType.FOREST_FLOOR;
+      } else if (zone.kind === 'farmland') {
+        tiles[idx] = TileType.FARMLAND;
+      } else if (zone.kind === 'rice_paddy') {
+        tiles[idx] = TileType.RICE_PADDY;
+      } else if (zone.kind === 'housing_district') {
+        const r = hashCoord(x, y, 509);
+        tiles[idx] = r < 0.45 ? TileType.PARK_GRASS : r < 0.8 ? TileType.GRASS : TileType.SIDEWALK;
+      } else if (zone.kind === 'market_district') {
+        const r = hashCoord(x, y, 521);
+        tiles[idx] = r < 0.6 ? TileType.PLAZA : TileType.ROAD_COBBLE;
+      } else if (zone.kind === 'public_district' || zone.kind === 'worship_district') {
+        const r = hashCoord(x, y, 523);
+        tiles[idx] = r < 0.58 ? TileType.PLAZA : TileType.PARK_GRASS;
       } else if (zone.kind === 'urban_district') {
         const r = hashCoord(x, y, 503);
         tiles[idx] = r < 0.52 ? TileType.SIDEWALK : r < 0.78 ? TileType.PLAZA : TileType.PARK_GRASS;
@@ -391,6 +427,38 @@ export function rasterizeSemanticBlueprint(
         tiles[idx] = TileType.CLIFF;
         elevation[idx] = Math.max(elevation[idx], 2);
       }
+    };
+
+    const recordZoneLabel = (cxTile: number, cyTile: number) => {
+      const labelKindMap: Partial<Record<typeof zone.kind, WorldZoneLabel['kind']>> = {
+        forest: 'forest',
+        farmland: 'farmland',
+        rice_paddy: 'rice_paddy',
+        park: 'park',
+        housing_district: 'housing',
+        market_district: 'market',
+        public_district: 'public',
+        worship_district: 'worship',
+        plaza: 'public',
+      };
+      const mapped = labelKindMap[zone.kind];
+      if (!mapped) return;
+      const defaultNameMap: Record<WorldZoneLabel['kind'], string> = {
+        forest: 'Kawasan Hutan',
+        farmland: 'Ladang Tani',
+        rice_paddy: 'Area Sawah',
+        park: 'Taman Hijau',
+        housing: 'Perumahan',
+        market: 'Kawasan Pasar',
+        public: 'Fasilitas Umum',
+        worship: 'Area Ibadah',
+      };
+      zoneLabels.push({
+        x: Math.round(clamp(cxTile, 3, width - 4)),
+        y: Math.round(clamp(cyTile, 3, height - 4)),
+        name: zone.label || defaultNameMap[mapped],
+        kind: mapped,
+      });
     };
 
     if (Array.isArray(zone.polygon) && zone.polygon.length >= 3) {
@@ -412,9 +480,12 @@ export function rasterizeSemanticBlueprint(
         sumX += pt.x;
         sumY += pt.y;
       }
-      if (zone.kind === 'plaza') {
-        plazaCenters.push({ x: sumX / poly.length, y: sumY / poly.length });
+      const centroidX = sumX / poly.length;
+      const centroidY = sumY / poly.length;
+      if (zone.kind === 'plaza' || zone.kind === 'market_district') {
+        plazaCenters.push({ x: centroidX, y: centroidY });
       }
+      recordZoneLabel(centroidX, centroidY);
       for (let y = Math.max(0, Math.floor(minY)); y <= Math.min(height - 1, Math.ceil(maxY)); y++) {
         for (let x = Math.max(0, Math.floor(minX)); x <= Math.min(width - 1, Math.ceil(maxX)); x++) {
           const px = x + 0.5;
@@ -433,9 +504,10 @@ export function rasterizeSemanticBlueprint(
     const zh = Math.max(2, Math.round((zone.h / 100) * height));
     const cx = zx + zw / 2;
     const cy = zy + zh / 2;
-    if (zone.kind === 'plaza') {
+    if (zone.kind === 'plaza' || zone.kind === 'market_district') {
       plazaCenters.push({ x: cx, y: cy });
     }
+    recordZoneLabel(cx, cy);
     const cornerRadius = Math.min(zw, zh) * 0.34;
 
     for (let y = zy; y < Math.min(height, zy + zh); y++) {
@@ -609,6 +681,8 @@ export function rasterizeSemanticBlueprint(
     }
   };
 
+  const trafficRoutes: WorldTrafficRoute[] = [];
+
   for (let rIdx = 0; rIdx < (bp.roads || []).length; rIdx++) {
     const road = bp.roads[rIdx];
     const baseRadius =
@@ -642,6 +716,27 @@ export function rasterizeSemanticBlueprint(
     );
     const smoothPts = expandSmoothWaypoints(organicPts);
     paintDynamicSpline(smoothPts, baseRadius, road.kind, rIdx * 3.1, road.kind !== 'alley' && scaleRatio <= 12);
+
+    if (smoothPts.length >= 2) {
+      const sampled: Array<{ x: number; y: number }> = [];
+      for (let i = 0; i < smoothPts.length; i += 2) {
+        sampled.push({
+          x: Math.round(smoothPts[i].x * 10) / 10,
+          y: Math.round(smoothPts[i].y * 10) / 10,
+        });
+      }
+      const last = smoothPts[smoothPts.length - 1];
+      if (sampled[sampled.length - 1]?.x !== last.x || sampled[sampled.length - 1]?.y !== last.y) {
+        sampled.push({ x: Math.round(last.x * 10) / 10, y: Math.round(last.y * 10) / 10 });
+      }
+      trafficRoutes.push({
+        kind: road.kind,
+        trafficDensity:
+          road.trafficDensity ||
+          (road.kind === 'highway' ? 'high' : road.kind === 'street' ? 'medium' : 'low'),
+        points: sampled,
+      });
+    }
   }
 
   // Helper to check overlap with water/roads/exterior
@@ -691,6 +786,7 @@ export function rasterizeSemanticBlueprint(
     }
 
     const palette = STYLE_PALETTE[sb.style] || STYLE_PALETTE.commercial;
+    const category = inferBuildingCategory({ category: sb.category, style: sb.style, name: sb.label });
     buildings.push({
       id: `bld_${i}_${bx}_${by}`,
       x: bx,
@@ -699,6 +795,7 @@ export function rasterizeSemanticBlueprint(
       h: bh,
       heightLevels: Math.max(1, Math.min(4, Math.round(sb.stories || 2))),
       style: sb.style,
+      category,
       name: sb.label || `Structure ${i + 1}`,
       roofColor: palette.roof,
       wallColor: palette.wall,
@@ -1050,5 +1147,8 @@ export function rasterizeSemanticBlueprint(
     spawnX,
     spawnY,
     citations: options.citations,
+    administrativeBoundary,
+    trafficRoutes,
+    zoneLabels,
   };
 }
